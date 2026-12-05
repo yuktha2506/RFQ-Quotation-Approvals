@@ -1,0 +1,12 @@
+{
+  "name": "quotation-drawing",
+  "version": "1.0.0",
+  "description": "Reads a fabrication drawing PDF, extracts the BOM and writes the raw-material working sheet to Excel. Static site, runs fully in the browser.",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=16"
+  }
+}
