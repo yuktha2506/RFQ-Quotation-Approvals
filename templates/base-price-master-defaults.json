@@ -1,0 +1,347 @@
+{
+  "sourceWorksheet": "0 BASE PRICE MASTER",
+  "parameters": [
+    {
+      "category": "A. RAW MATERIAL - grade IS 2062 E250A (in place of Q235A)  |  basic + vehicle",
+      "serialNumber": 1,
+      "itemDescription": "Vehicle charges (plate / tube / section)",
+      "parameterName": "R_VEH",
+      "rate": 1.5,
+      "unit": "Rs/kg",
+      "remarks": "added to basic rate"
+    },
+    {
+      "category": "A. RAW MATERIAL - grade IS 2062 E250A (in place of Q235A)  |  basic + vehicle",
+      "serialNumber": 2,
+      "itemDescription": "Plate E250A 3 / 4 / 5 / 10 mm - basic",
+      "parameterName": "R_PL_T",
+      "rate": 72,
+      "unit": "Rs/kg",
+      "remarks": "stored actual basic 01-12-2026 (S275/E250 3-10 mm)"
+    },
+    {
+      "category": "A. RAW MATERIAL - grade IS 2062 E250A (in place of Q235A)  |  basic + vehicle",
+      "serialNumber": 3,
+      "itemDescription": "Plate E250A 14 / 16 / 20 mm - basic",
+      "parameterName": "R_PL_K",
+      "rate": 74,
+      "unit": "Rs/kg",
+      "remarks": "stored actual basic 01-12-2026 (12-25 mm)"
+    },
+    {
+      "category": "A. RAW MATERIAL - grade IS 2062 E250A (in place of Q235A)  |  basic + vehicle",
+      "serialNumber": 4,
+      "itemDescription": "I-beam 25a (GB 250x116x8, 38.1 kg/m) ~ ISMB 250 - basic",
+      "parameterName": "R_IB",
+      "rate": 75,
+      "unit": "Rs/kg",
+      "remarks": "no recent inward - channel 200x75 Rs 68 (27-10-2026) used; confirm"
+    },
+    {
+      "category": "A. RAW MATERIAL - grade IS 2062 E250A (in place of Q235A)  |  basic + vehicle",
+      "serialNumber": 5,
+      "itemDescription": "SHS 80x80x5 YST 240 - basic",
+      "parameterName": "R_SHS",
+      "rate": 75,
+      "unit": "Rs/kg",
+      "remarks": "inward SHS 80x80x6 Rs 75 (31-10-2026)"
+    },
+    {
+      "category": "A. RAW MATERIAL - grade IS 2062 E250A (in place of Q235A)  |  basic + vehicle",
+      "serialNumber": 6,
+      "itemDescription": "Scrap recovery",
+      "parameterName": "R_SCRAPREC",
+      "rate": 0.85,
+      "unit": "%",
+      "remarks": "R3"
+    },
+    {
+      "category": "A. RAW MATERIAL - grade IS 2062 E250A (in place of Q235A)  |  basic + vehicle",
+      "serialNumber": 7,
+      "itemDescription": "Scrap rate",
+      "parameterName": "R_SCRAP",
+      "rate": 28,
+      "unit": "Rs/kg",
+      "remarks": "R3"
+    },
+    {
+      "category": "A. RAW MATERIAL - grade IS 2062 E250A (in place of Q235A)  |  basic + vehicle",
+      "serialNumber": 8,
+      "itemDescription": "Cutting allowance",
+      "parameterName": "R_CA",
+      "rate": 10,
+      "unit": "mm",
+      "remarks": "R3"
+    },
+    {
+      "category": "B. PROCESS",
+      "serialNumber": 1,
+      "itemDescription": "Plasma / profile cutting",
+      "parameterName": "R_CUT",
+      "rate": 8,
+      "unit": "Rs/m/mm",
+      "remarks": "R3"
+    },
+    {
+      "category": "B. PROCESS",
+      "serialNumber": 2,
+      "itemDescription": "Saw cut I-beam 25a",
+      "parameterName": "R_SAW_IB",
+      "rate": 80,
+      "unit": "Rs/cut",
+      "remarks": "estimate"
+    },
+    {
+      "category": "B. PROCESS",
+      "serialNumber": 3,
+      "itemDescription": "Saw / mitre cut SHS",
+      "parameterName": "R_SAW",
+      "rate": 60,
+      "unit": "Rs/cut",
+      "remarks": "estimate"
+    },
+    {
+      "category": "B. PROCESS",
+      "serialNumber": 4,
+      "itemDescription": "Welding (fillet, single pass)",
+      "parameterName": "R_WELD",
+      "rate": 120,
+      "unit": "Rs/run-m",
+      "remarks": "R3"
+    },
+    {
+      "category": "B. PROCESS",
+      "serialNumber": 5,
+      "itemDescription": "Weld reference",
+      "parameterName": "W_KG",
+      "rate": 10,
+      "unit": "Rs/kg",
+      "remarks": "reference only"
+    },
+    {
+      "category": "B. PROCESS",
+      "serialNumber": 6,
+      "itemDescription": "Drill + tap M10 (radial drill)",
+      "parameterName": "M_TAP",
+      "rate": 10,
+      "unit": "min/hole",
+      "remarks": "R3"
+    },
+    {
+      "category": "B. PROCESS",
+      "serialNumber": 7,
+      "itemDescription": "Radial drill / VMC-1 rate",
+      "parameterName": "M1_R",
+      "rate": 500,
+      "unit": "Rs/hr",
+      "remarks": "R3"
+    },
+    {
+      "category": "B. PROCESS",
+      "serialNumber": 8,
+      "itemDescription": "Setting",
+      "parameterName": "M_SET",
+      "rate": 1,
+      "unit": "hr",
+      "remarks": "R3"
+    },
+    {
+      "category": "B. PROCESS",
+      "serialNumber": 9,
+      "itemDescription": "Sand / shot blasting",
+      "parameterName": "R_BLAST",
+      "rate": 4,
+      "unit": "Rs/kg",
+      "remarks": "R3"
+    },
+    {
+      "category": "B. PROCESS",
+      "serialNumber": 10,
+      "itemDescription": "Primer + 2 top coats RAL 5015, 120 micron DFT (incl. putty on joints)",
+      "parameterName": "R_PAINT",
+      "rate": 180,
+      "unit": "Rs/m2",
+      "remarks": "estimate - area basis"
+    },
+    {
+      "category": "B. PROCESS",
+      "serialNumber": 11,
+      "itemDescription": "Paint area per set (STEP 95.8 m2 less hidden faces)",
+      "parameterName": "A_PAINT",
+      "rate": 90,
+      "unit": "m2",
+      "remarks": "from 3D model"
+    },
+    {
+      "category": "C. OTHER PROCESS (G), MARK-UPS (H), QTY",
+      "serialNumber": 1,
+      "itemDescription": "Grinding (all welds ground smooth)",
+      "parameterName": "G_GRIND",
+      "rate": 4,
+      "unit": "Rs/kg RM",
+      "remarks": "R3"
+    },
+    {
+      "category": "C. OTHER PROCESS (G), MARK-UPS (H), QTY",
+      "serialNumber": 2,
+      "itemDescription": "Setting",
+      "parameterName": "G_SET",
+      "rate": 4,
+      "unit": "Rs/kg drg",
+      "remarks": "R3"
+    },
+    {
+      "category": "C. OTHER PROCESS (G), MARK-UPS (H), QTY",
+      "serialNumber": 3,
+      "itemDescription": "Handling",
+      "parameterName": "G_HANDLE",
+      "rate": 3,
+      "unit": "Rs/kg RM",
+      "remarks": "R3"
+    },
+    {
+      "category": "C. OTHER PROCESS (G), MARK-UPS (H), QTY",
+      "serialNumber": 4,
+      "itemDescription": "Finishing / putty",
+      "parameterName": "G_FINISH",
+      "rate": 4,
+      "unit": "Rs/kg drg",
+      "remarks": "R3"
+    },
+    {
+      "category": "C. OTHER PROCESS (G), MARK-UPS (H), QTY",
+      "serialNumber": 5,
+      "itemDescription": "Inspection (>=100 kg)",
+      "parameterName": "G_INSP",
+      "rate": 1000,
+      "unit": "Rs/set",
+      "remarks": "R3"
+    },
+    {
+      "category": "C. OTHER PROCESS (G), MARK-UPS (H), QTY",
+      "serialNumber": 6,
+      "itemDescription": "ICC",
+      "parameterName": "K_INV",
+      "rate": 0.015,
+      "unit": "%",
+      "remarks": "R3"
+    },
+    {
+      "category": "C. OTHER PROCESS (G), MARK-UPS (H), QTY",
+      "serialNumber": 7,
+      "itemDescription": "Credit",
+      "parameterName": "K_CREDIT",
+      "rate": 0.02,
+      "unit": "%",
+      "remarks": "R3"
+    },
+    {
+      "category": "C. OTHER PROCESS (G), MARK-UPS (H), QTY",
+      "serialNumber": 8,
+      "itemDescription": "Overheads",
+      "parameterName": "K_OH",
+      "rate": 0.1,
+      "unit": "%",
+      "remarks": "R3"
+    },
+    {
+      "category": "C. OTHER PROCESS (G), MARK-UPS (H), QTY",
+      "serialNumber": 9,
+      "itemDescription": "Profit",
+      "parameterName": "K_PROFIT",
+      "rate": 0.1,
+      "unit": "%",
+      "remarks": "R3"
+    },
+    {
+      "category": "C. OTHER PROCESS (G), MARK-UPS (H), QTY",
+      "serialNumber": 10,
+      "itemDescription": "Packing & forwarding (stretch-film wrap)",
+      "parameterName": "K_PF",
+      "rate": 0.03,
+      "unit": "%",
+      "remarks": "R3"
+    },
+    {
+      "category": "C. OTHER PROCESS (G), MARK-UPS (H), QTY",
+      "serialNumber": 11,
+      "itemDescription": "Welding fixture / jig (one-time, 4 m frame)",
+      "parameterName": "ONE_FIX",
+      "rate": 35000,
+      "unit": "Rs/lot",
+      "remarks": "spread over lot qty"
+    },
+    {
+      "category": "C. OTHER PROCESS (G), MARK-UPS (H), QTY",
+      "serialNumber": 12,
+      "itemDescription": "Lot set-up (programming, first-off, paint set-up)",
+      "parameterName": "ONE_LOT",
+      "rate": 8000,
+      "unit": "Rs/lot",
+      "remarks": "spread over lot qty"
+    },
+    {
+      "category": "C. OTHER PROCESS (G), MARK-UPS (H), QTY",
+      "serialNumber": 13,
+      "itemDescription": "Plate RM extra for 1-set lot (full-sheet wastage)",
+      "parameterName": "Y1",
+      "rate": 0.08,
+      "unit": "%",
+      "remarks": "1 set"
+    },
+    {
+      "category": "C. OTHER PROCESS (G), MARK-UPS (H), QTY",
+      "serialNumber": 14,
+      "itemDescription": "Plate RM extra for 5-set lot",
+      "parameterName": "Y5",
+      "rate": 0.03,
+      "unit": "%",
+      "remarks": "5 sets"
+    },
+    {
+      "category": "C. OTHER PROCESS (G), MARK-UPS (H), QTY",
+      "serialNumber": 15,
+      "itemDescription": "Plate RM extra for 12-set lot",
+      "parameterName": "Y12",
+      "rate": 0,
+      "unit": "%",
+      "remarks": "12 sets"
+    },
+    {
+      "category": "C. OTHER PROCESS (G), MARK-UPS (H), QTY",
+      "serialNumber": 16,
+      "itemDescription": "Exchange rate (approx.)",
+      "parameterName": "FX_USD",
+      "rate": 96,
+      "unit": "Rs/USD",
+      "remarks": "as ENABL quotes"
+    },
+    {
+      "category": "D. BOUGHT-OUT (indicative - supplier quotes pending)",
+      "serialNumber": 1,
+      "itemDescription": "Pallet pad LY-26192AY01-04-801A, A95 polyurethane 660x200x20, 6x dia 12 c-bore (3.1 kg)",
+      "parameterName": "BO_PAD",
+      "rate": 2500,
+      "unit": "Rs/pc",
+      "remarks": ""
+    },
+    {
+      "category": "D. BOUGHT-OUT (indicative - supplier quotes pending)",
+      "serialNumber": 2,
+      "itemDescription": "Hex socket head cap screw M10x25 SS (A2-70)",
+      "parameterName": "BO_SCR",
+      "rate": 60,
+      "unit": "Rs/pc",
+      "remarks": ""
+    },
+    {
+      "category": "D. BOUGHT-OUT (indicative - supplier quotes pending)",
+      "serialNumber": 3,
+      "itemDescription": "Flat washer M10 SS (A2)",
+      "parameterName": "BO_WSH",
+      "rate": 8,
+      "unit": "Rs/pc",
+      "remarks": ""
+    }
+  ]
+}
