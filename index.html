@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RFQ &amp; Quotation Approvals · Micro Tech CNC Group</title>
+<link rel="icon" href="css/logo.png">
+<link rel="stylesheet" href="css/app.css?v=2026.12.05-15">
+<script src="js/theme.js?v=2026.12.04-2"></script>
+</head>
+<body>
+<header class="band gut">
+  <div class="inner">
+    <div class="brand">
+      <img src="css/logo.png" alt="" width="30" height="30" class="logo">
+      <span class="brandtxt"><b>RFQ &amp; Quotation Approvals</b><small>Micro Tech CNC Group</small></span>
+    </div>
+    <div class="hdr-right">
+      <div class="ui-seg" role="group" aria-label="Design style"><button type="button" data-ui-style="modern" aria-pressed="true">Modern</button><button type="button" data-ui-style="classic" aria-pressed="false">Classic</button></div>
+      <div class="ui-seg" role="group" aria-label="Light or dark mode"><button type="button" data-ui-mode="light" aria-pressed="false" title="Light mode"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3.2" fill="currentColor"/><path d="M8 .8v2M8 13.2v2M.8 8h2M13.2 8h2M2.9 2.9l1.4 1.4M11.7 11.7l1.4 1.4M2.9 13.1l1.4-1.4M11.7 4.3l1.4-1.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>Light</button><button type="button" data-ui-mode="dark" aria-pressed="false" title="Dark mode"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.6 10.2A6 6 0 0 1 5.8 2.4a6 6 0 1 0 7.8 7.8z" fill="currentColor"/></svg>Dark</button><button type="button" data-ui-mode="auto" aria-pressed="true" title="Follow the Windows setting">Auto</button></div>
+      <span id="syncBadge" class="sync local" title="Where RFQs and masters are saved">Local · this browser</span><div class="tag">Enquiry &rarr; Costing &rarr; Approval &rarr; Quotation</div>
+      <div class="usermenu" id="userMenu" hidden>
+        <button type="button" class="userbtn" id="userBtn" aria-haspopup="menu" aria-expanded="false"><span class="avatar" id="userAvatar"></span><span class="who"><b id="userName"></b><small id="userRole"></small></span><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="m2 3.5 3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
+        <div class="menu" id="userDrop" role="menu" hidden>
+          <button type="button" role="menuitem" id="menuPw">Change password</button>
+          <button type="button" role="menuitem" id="menuUsers" hidden>Users &amp; roles</button>
+          <button type="button" role="menuitem" id="menuOut">Sign out</button>
+        </div>
+      </div></div>
+  </div>
+</header>
+
+<div class="gut">
+<main class="inner">
+  <nav class="tabs" role="tablist" aria-label="Screens">
+    <button type="button" role="tab" class="tab" data-tab="rfqDashboard" aria-selected="true">RFQ dashboard</button>
+    <button type="button" role="tab" class="tab" data-tab="rfqWorkflow" aria-selected="false">RFQ · Main &amp; sub drawings</button>
+    <button type="button" role="tab" class="tab" data-tab="mastersPanel" aria-selected="false">Masters &amp; price list</button>
+    <button type="button" role="tab" class="tab" data-tab="usersPanel" aria-selected="false" hidden id="usersTab">Users</button>
+  </nav>
+
+  <section class="card" id="rfqDashboard" hidden>
+    <div class="hd"><div><h1>RFQ dashboard</h1><span class="note" id="dashAsOf"></span></div><div class="export"><button class="btn ghost sm" id="dashExport" type="button">Export register (Excel)</button><button class="btn" id="dashNew" type="button">New RFQ</button></div></div>
+    <div class="bd">
+      <div class="dash-filters" role="group" aria-label="Dashboard filters">
+        <div class="seg" id="dashPeriod" role="radiogroup" aria-label="Period">
+          <button type="button" data-p="month">This month</button><button type="button" data-p="q">3 months</button><button type="button" data-p="fy">This FY</button><button type="button" data-p="12m" aria-pressed="true">12 months</button><button type="button" data-p="all">All</button>
+        </div>
+        <select id="dashCustomer" aria-label="Customer"><option value="">All customers</option></select>
+        <select id="dashStatus" aria-label="Status"><option value="">All statuses</option></select>
+        <select id="dashOwner" aria-label="Estimator"><option value="">All estimators</option></select>
+        <input id="dashSearch" placeholder="Search RFQ, drawing, customer" aria-label="Search">
+      </div>
+      <div id="pwBanner" class="banner" hidden><span>You are signed in with the default administrator password. Change it now so only you can sign in as Admin.</span><button class="btn sm" type="button" id="pwBannerBtn">Change password</button></div>
+      <div id="dashFlow" class="flow" aria-label="Enquiry to order workflow"></div>
+      <div id="dashKpis" class="dash-kpis"></div>
+      <div class="dash-grid">
+        <figure class="dash-card wide"><figcaption><b>Quoted value by month</b><span>Price per set × lot, by RFQ date (Rs)</span></figcaption><div id="chMonth" class="chart"></div></figure>
+        <figure class="dash-card"><figcaption><b>Pipeline by status</b><span>Number of RFQs · lot value</span></figcaption><div id="chStatus" class="chart"></div></figure>
+        <figure class="dash-card"><figcaption><b>Top customers</b><span>Quoted lot value (Rs)</span></figcaption><div id="chCustomer" class="chart"></div></figure>
+        <figure class="dash-card"><figcaption><b>Where the price goes</b><span>Share of total quoted price per set</span></figcaption><div id="chMix" class="chart"></div></figure>
+        <figure class="dash-card"><figcaption><b>Material grades quoted</b><span>Raw-material weight per set × lot (kg)</span></figcaption><div id="chGrade" class="chart"></div></figure>
+        <figure class="dash-card wide" id="dashApprovalsCard"><figcaption><b>Approvals</b><span id="dashApprovalsSub">Quotations waiting for a decision</span></figcaption><div id="dashApprovals"></div></figure>
+        <figure class="dash-card wide"><figcaption><b>Needs attention</b><span>Open RFQs that are overdue, due within 7 days, or have unpriced lines</span></figcaption><div id="dashActions"></div></figure>
+      </div>
+    </div>
+    <div class="hd"><div><h2>RFQ register</h2><span class="note" id="dashCount"></span></div></div>
+    <div class="bd scroll" id="dashTable"></div>
+  </section>
+  <section class="card" id="rfqWorkflow" hidden>
+    <div class="hd"><h1>RFQ quotation</h1><span class="note">1 Customer · 2 Main drawing · 3 Sub-part drawings / Excel · 4 Review recommendations · 5 Quote</span></div>
+    <div class="bd">
+      <div class="fields">
+        <div class="fld wide"><label for="rfqCustomer">Customer name</label><input id="rfqCustomer" list="rfqCustomerList" autocomplete="off" placeholder="Type or pick from customer master"><datalist id="rfqCustomerList"></datalist><span class="hint" id="rfqCustomerHint">Material and price suggestions use this customer's history.</span></div>
+        <div class="fld"><label for="rfqNo">RFQ number</label><input id="rfqNo" placeholder="e.g. RFQ-2026-014"></div>
+        <div class="fld"><label for="rfqDate">RFQ date</label><input id="rfqDate" type="date"></div>
+        <div class="fld"><label for="rfqLot">Lot quantity (sets)</label><input id="rfqLot" type="number" min="1" step="1" value="1"></div>
+        <div class="fld"><label for="rfqDue">Quote due date</label><input id="rfqDue" type="date"></div>
+        <div class="fld"><label for="rfqOwner">Estimator</label><input id="rfqOwner" placeholder="Name"></div>
+      </div>
+    </div>
+    <div class="bd rfq-grid">
+      <section><h2>Main drawing (PDF or CAD)</h2>
+        <label class="drop bulk-drop" id="rfqMainDrop" for="rfqMainFile"><div class="big">Drop the main / assembly drawing</div><div class="sub">PDF, DXF, STEP or DWG. Operation-labelled dimensions in PDF/STEP and operation-named geometry layers in DXF are extracted where available. DWG requires the configured ODA converter.</div><span class="btn">Choose drawing file</span><input type="file" id="rfqMainFile" accept=".pdf,application/pdf,.dxf,.step,.stp,.dwg"></label>
+        <div id="rfqMainInfo" class="rfq-info note">No main drawing loaded.</div>
+      </section>
+      <section><h2>Sub-part drawings (PDF)</h2>
+        <label class="drop bulk-drop" id="rfqSubDrop" for="rfqSubFiles"><div class="big">Drop child-part drawings</div><div class="sub">Each drawing is matched to its BOM line by drawing number, file name or title and updates that same line (material, thickness, size, weight). Sub-assembly BOMs add child lines.</div><span class="btn">Choose sub PDFs</span><input type="file" id="rfqSubFiles" accept=".pdf,application/pdf" multiple></label>
+        <div id="rfqSubList" class="bulk-list"></div>
+      </section>
+      <section><h2>BOM from Excel (optional)</h2>
+        <div class="rfq-xl-uploads">
+          <div><label class="drop bulk-drop" id="rfqXlDrop" for="rfqXlFile"><div class="big">Drop a BOM Excel / CSV</div><div class="sub">Main / assembly BOM. Rows update the same part line or add new lines.</div><span class="btn">Choose BOM Excel / CSV</span><input type="file" id="rfqXlFile" accept=".xlsx,.csv"></label><div id="rfqXlInfo" class="rfq-info note">No main BOM Excel loaded.</div></div>
+          <div><label class="drop bulk-drop" id="rfqChildXlDrop" for="rfqChildXlFile"><div class="big">Drop a sub-class BOM Excel / CSV</div><div class="sub">Optional child / sub-assembly parts. Matching part numbers update existing lines; new parts are added.</div><span class="btn">Choose sub-class Excel / CSV</span><input type="file" id="rfqChildXlFile" accept=".xlsx,.csv"></label><div id="rfqChildXlInfo" class="rfq-info note">No sub-class Excel loaded.</div></div>
+        </div>
+        <div id="rfqXlMap" hidden></div>
+        <div class="export"><button class="btn ghost sm" id="rfqXlTemplate" type="button">Download BOM template</button></div>
+      </section>
+    </div>
+    <div class="hd"><div><h2>BOM and bought-out parts</h2><span class="note" id="rfqLineNote">HT/PLT-coded parts and descriptions beginning with BEND PLT, BENT PLT, PLT or PLATE are BOM items. Other coded parts are bought-outs.</span></div>
+      <div class="export"><input id="rfqSearch" placeholder="Search part or description"><select id="rfqKindFilter"><option value="">All kinds</option><option>PLATE</option><option>TUBE</option><option>SECTION</option><option>BAR</option><option>BOP</option><option>ASSY</option><option>OTHER</option></select><button class="btn ghost sm" id="rfqRecalc" type="button">Re-apply suggestions</button></div></div>
+    <div class="bd"><div class="manual-part-actions"><button class="btn" id="rfqAddLine" type="button">+ Add part manually</button><span class="note">Add a part number, description and quantity without uploading another file.</span></div><div id="rfqTiles" class="tiles"></div><div class="scroll" id="rfqTable"></div><p class="note rfq-legend"><i class="lg upd"></i>updated from sub drawing / Excel &nbsp; <i class="lg sug"></i>system suggestion (not yet confirmed) &nbsp; <i class="lg miss"></i>missing input</p></div>
+    <div class="hd"><h2>Separate BOM and bought-outs</h2><div class="export"><button class="btn ghost sm" id="rfqPrint" type="button">Preview parts</button><button class="btn" id="rfqExport" type="button" disabled>Prepare parts workbook</button></div></div>
+    <div class="bd"><div id="rfqSummary" class="tiles"></div><p id="rfqStatus" class="note"></p>
+      <div id="rfqApproval" class="approval-box"></div></div>
+    <div hidden><input id="rfqConv" type="number" value="0"><button id="rfqSave" type="button">Save draft</button></div>
+  </section>
+
+<dialog id="manualPartDialog" class="dlg quote-dialog" aria-labelledby="manualPartTitle">
+  <form method="dialog" id="manualPartForm">
+    <h2 id="manualPartTitle">Add part manually</h2>
+    <p class="note">Enter a part number and quantity. HT/PLT-coded parts and descriptions beginning with BEND PLT, BENT PLT, PLT or PLATE are grouped as BOM; other coded parts are grouped as bought-outs.</p>
+    <div class="fields tight">
+      <div class="fld"><label for="manualPartNo">Part number *</label><input id="manualPartNo" required maxlength="120" autocomplete="off"></div>
+      <div class="fld"><label for="manualPartDrawing">Drawing number (optional)</label><input id="manualPartDrawing" maxlength="120" autocomplete="off"></div>
+      <div class="fld wide"><label for="manualPartDesc">Description</label><input id="manualPartDesc" maxlength="500" autocomplete="off"></div>
+      <div class="fld"><label for="manualPartQty">Quantity *</label><input id="manualPartQty" type="number" min="0.001" step="any" value="1" required></div>
+    </div>
+    <p class="status err" id="manualPartError" role="alert"></p>
+    <div class="export"><button class="btn" id="manualPartAdd" type="button">Add part</button><button class="btn ghost" id="manualPartCancel" type="button">Cancel</button></div>
+  </form>
+</dialog>
+
+  <section class="card" id="mastersPanel" hidden>
+    <div class="hd"><h1>Masters &amp; price list</h1><div class="export"><button class="btn ghost sm" id="mExport" type="button">Export masters (Excel)</button><label class="btn ghost sm" for="mImport">Import masters (Excel)<input type="file" id="mImport" accept=".xlsx" hidden></label><button class="btn ghost sm" id="mSeed" type="button">Reload rates from base-price template</button></div></div>
+    <div class="bd"><p class="note">Administrators, approvers and viewers can maintain the shared Base Price Master, raw-material list and bought-out component list. Changes are saved centrally and retained across refreshes; viewer access to quotation records remains read-only.</p><div id="mCounts" class="tiles"></div></div>
+    <div class="hd"><div><h2>Base Price Master</h2><span class="note">Default parameters used by new quotations. Percentage values are displayed as percentages and stored as decimal fractions.</span></div></div>
+    <div class="bd">
+      <div class="export"><input id="basePriceSearch" placeholder="Search description or parameter"><select id="basePriceCategory"><option value="">All categories</option></select><span class="note" id="basePriceVersion"></span></div>
+      <div class="scroll" id="basePriceEditor"></div>
+      <div class="fields mt" id="basePriceActions" hidden><div class="fld"><label for="basePriceReason">Reason for pricing change</label><input id="basePriceReason" maxlength="500" placeholder="Required for authorized changes"></div><div class="fld" style="justify-content:flex-end"><button class="btn ghost" id="basePriceCancel" type="button">Cancel changes</button><button class="btn" id="basePriceSave" type="button">Save changes</button></div></div>
+      <div class="mt" id="basePriceHistory"></div>
+      <div class="mt" id="workbookPricingEvidence">
+        <h2>Values found in the supplied quotation workbooks</h2>
+        <p class="note">Workbook-specific observations are shown separately. Conflicting or job-specific values do not replace the 38 approved Base Price Master values or flow into quotation calculations automatically.</p>
+        <div id="workbookPricingEvidenceBody" class="scroll"><p class="note">Loading workbook observations…</p></div>
+      </div>
+    </div>
+    <div class="hd"><h2>Customer master</h2><button class="btn ghost sm" data-madd="customers" type="button">Add customer</button></div><div class="bd scroll" id="mCustomers"></div>
+    <div class="hd"><h2>Raw material master (all types)</h2><button class="btn ghost sm" data-madd="rm" type="button">Add raw material</button></div><div class="bd scroll" id="mRm"></div>
+    <div class="hd"><h2>Bought-out parts (BOP) master</h2><button class="btn ghost sm" data-madd="bop" type="button">Add BOP item</button></div><div class="bd scroll" id="mBop"></div>
+    <div class="hd"><h2>Material usage by customer</h2><button class="btn ghost sm" id="mClearHist" type="button">Clear history</button></div><div class="bd scroll" id="mUsage"></div>
+  </section>
+
+  <section class="card" id="usersPanel" hidden>
+    <div class="hd"><div><h1>Users &amp; roles</h1><span class="note">Who can sign in, what they can do, and up to what amount approvers may approve.</span></div></div>
+    <div class="bd">
+      <div class="roles-help">
+        <div><b>Administrator</b><span>Everything, including users and roles. Approves any amount.</span></div>
+        <div><b>Approver</b><span>Approves or rejects quotations up to their approval limit (blank = no limit). Can change RM / BOP rates. Cannot approve their own quotation.</span></div>
+        <div><b>Estimator</b><span>Creates RFQs, costs them and sends them for approval. Cannot change master rates.</span></div>
+        <div><b>Viewer</b><span>Read-only access to the dashboard and register.</span></div>
+      </div>
+      <h2 class="mt">Add a user</h2>
+      <form class="fields" id="newUser" autocomplete="off">
+        <div class="fld"><label for="nuId">User ID</label><input id="nuId" required placeholder="e.g. rkumar" autocomplete="off"></div>
+        <div class="fld"><label for="nuName">Full name</label><input id="nuName" placeholder="e.g. R. Kumar"></div>
+        <div class="fld"><label for="nuRole">Role</label><select id="nuRole"><option value="estimator">Estimator</option><option value="approver">Approver</option><option value="viewer">Viewer</option><option value="admin">Administrator</option></select></div>
+        <div class="fld"><label for="nuLimit">Approval limit (Rs)</label><input id="nuLimit" type="number" min="0" step="1000" placeholder="blank = no limit"></div>
+        <div class="fld"><label for="nuEmail">Email (optional)</label><input id="nuEmail" type="email"></div>
+        <div class="fld"><label for="nuPw">Password</label><input id="nuPw" type="password" minlength="6" autocomplete="new-password" placeholder="at least 6 characters"></div>
+        <div class="fld" style="justify-content:flex-end"><button class="btn" type="submit">Add user</button></div>
+      </form>
+      <p class="status err" id="usersErr"></p>
+    </div>
+    <div class="hd"><h2>Users</h2><span class="note" id="usersCount"></span></div>
+    <div class="bd scroll" id="usersTable"></div>
+  </section>
+</main>
+</div>
+
+<dialog id="quoteDetailsDialog" class="dlg quote-dialog">
+  <form method="dialog" id="quoteDetailsForm">
+    <h2>Customer and Quotation Details</h2>
+    <p class="note">Enter the customer details for this workbook. Customer name, address, quotation number and date are required. Prices are not calculated in this workflow.</p>
+    <h3 class="sub-h">Customer details</h3>
+    <div class="fields quote-fields">
+      <div class="fld"><label for="qdCustomer">Customer / company name *</label><input id="qdCustomer" required></div>
+      <div class="fld wide"><label for="qdAddress">Address *</label><textarea id="qdAddress" rows="2" required></textarea></div>
+      <div class="fld"><label for="qdCity">City</label><input id="qdCity"></div><div class="fld"><label for="qdState">State</label><input id="qdState"></div>
+      <div class="fld"><label for="qdPin">PIN code</label><input id="qdPin"></div><div class="fld"><label for="qdCountry">Country</label><input id="qdCountry"></div>
+      <div class="fld"><label for="qdContact">Contact person</label><input id="qdContact"></div><div class="fld"><label for="qdPhone">Contact number</label><input id="qdPhone" type="tel"></div>
+      <div class="fld"><label for="qdEmail">Email address</label><input id="qdEmail" type="email"></div><div class="fld"><label for="qdGstin">Customer GSTIN</label><input id="qdGstin"></div>
+    </div>
+    <h3 class="sub-h">Quotation details</h3>
+    <div class="fields quote-fields">
+      <div class="fld"><label for="qdNumber">Quotation number *</label><input id="qdNumber"></div><div class="fld"><label for="qdDate">Quotation date *</label><input id="qdDate" type="date"></div>
+      <div class="fld"><label for="qdValidity">Valid till</label><input id="qdValidity" type="date"></div><div class="fld"><label for="qdProject">Project name</label><input id="qdProject"></div>
+      <div class="fld wide"><label for="qdSubject">Quotation subject</label><input id="qdSubject"></div><div class="fld"><label for="qdEnquiry">Customer enquiry / reference</label><input id="qdEnquiry"></div>
+      <div class="fld"><label for="qdBasis">Price basis</label><input id="qdBasis"></div><div class="fld"><label for="qdCurrency">Currency</label><input id="qdCurrency" value="INR"></div>
+      <div class="fld"><label for="qdFixture">One-time fixture charge (Rs)</label><input id="qdFixture" type="number" min="0" step="any" placeholder="Leave blank unless applicable"></div>
+    </div>
+    <h3 class="sub-h">Commercial terms</h3>
+    <div class="fields quote-fields">
+      <div class="fld"><label for="qdPayment">Payment terms</label><input id="qdPayment"></div><div class="fld"><label for="qdDelivery">Delivery terms</label><input id="qdDelivery"></div>
+      <div class="fld"><label for="qdFinish">Finish requirements</label><input id="qdFinish"></div><div class="fld"><label for="qdMaterial">Material specifications</label><input id="qdMaterial"></div>
+      <div class="fld wide"><label for="qdExclusions">Scope exclusions</label><textarea id="qdExclusions" rows="2"></textarea></div>
+      <div class="fld"><label for="qdPacking">Packing and forwarding</label><input id="qdPacking"></div><div class="fld"><label for="qdTransport">Transportation terms</label><input id="qdTransport"></div>
+      <div class="fld wide"><label for="qdRemarks">Additional remarks</label><textarea id="qdRemarks" rows="2"></textarea></div>
+    </div>
+    <p class="status err" id="qdError"></p>
+    <div class="export"><button class="btn ghost" id="qdCancel" type="button">Cancel</button><button class="btn ghost" id="qdDraft" type="button" hidden>Save as Draft</button><button class="btn ghost" id="qdPreview" type="button">Preview Quotation</button><button class="btn" id="qdGenerate" type="button">Review Details and Continue</button></div>
+  </form>
+</dialog>
+<dialog id="quotePreviewDialog" class="dlg quote-dialog">
+  <div><h2>Quotation Preview</h2><div id="quotePreviewBody"></div><p class="status err" id="quotePreviewIssues"></p>
+    <div class="export"><button class="btn ghost" id="qpEdit" type="button">Edit Details</button><button class="btn ghost" id="qpRegenerate" type="button">Refresh Preview</button><button class="btn" id="qpDownload" type="button" disabled>Download Excel Quotation</button></div>
+  </div>
+</dialog>
+<dialog id="pwDialog" class="dlg" aria-labelledby="pwTitle">
+  <form method="dialog" id="pwForm">
+    <h2 id="pwTitle">Change password</h2>
+    <div class="fields tight">
+      <div class="fld"><label for="pwCur">Current password</label><input id="pwCur" type="password" autocomplete="current-password" required></div>
+      <div class="fld"><label for="pwNew">New password</label><input id="pwNew" type="password" minlength="6" autocomplete="new-password" required><span class="hint">At least 6 characters. Mix letters, digits and symbols.</span></div>
+      <div class="fld"><label for="pwNew2">Repeat new password</label><input id="pwNew2" type="password" minlength="6" autocomplete="new-password" required></div>
+    </div>
+    <p class="status err" id="pwErr"></p>
+    <div class="export"><button class="btn" type="submit" value="ok" id="pwOk">Change password</button><button class="btn ghost" type="button" id="pwCancel">Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog id="askDialog" class="dlg" aria-labelledby="askTitle">
+  <form method="dialog" id="askForm">
+    <h2 id="askTitle"></h2>
+    <p class="note" id="askText"></p>
+    <div class="fld"><label for="askComment" id="askLabel">Comment</label><textarea id="askComment" rows="3"></textarea></div>
+    <p class="status err" id="askErr"></p>
+    <div class="export"><button class="btn" type="submit" value="ok" id="askOk">OK</button><button class="btn ghost" type="button" id="askCancel">Cancel</button></div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script src="vendor/pdf.min.js?v=2026.12.04-12"></script>
+<script src="vendor/exceljs.min.js?v=2026.12.04-12"></script>
+<script src="js/core.js?v=2026.12.04-12"></script>
+<script src="js/pricing.js?v=2026.12.04-12"></script>
+<script src="js/pricing-evidence.js?v=2026.12.04-13"></script>
+<script src="js/rfq-parse.js?v=2026.12.05-22"></script>
+<script src="js/drawing-extract.js?v=2026.12.04-23"></script>
+<script src="js/rfq-masters.js?v=2026.12.05-13"></script>
+<script src="js/rfq.js?v=2026.12.05-45"></script>
+<script src="js/rfq-dashboard.js?v=2026.12.04-12"></script>
+<script src="js/company-config.js?v=2026.12.04-12"></script>
+<script src="js/quotation-output.js?v=2026.12.05-51"></script>
+<script src="js/auth.js?v=2026.12.04-12"></script>
+</body>
+</html>
