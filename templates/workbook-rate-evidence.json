@@ -1,0 +1,21 @@
+{
+  "sources": [
+    "2_HAW-10279-200100_WELDING_PART_TIP_FRAME.xlsx",
+    "1_DD_DWG_11-001847_ROOT_ED_REV6.xlsx"
+  ],
+  "observations": [
+    { "key": "G_BEND", "label": "Bending", "values": [{ "value": 20, "unit": "Rs/kg", "source": "Both workbooks; summary sheet. HAW has zero bent-part weight." }], "status": "Observed in both" },
+    { "key": "G_ROLL", "label": "Rolling", "values": [{ "value": 15, "unit": "Rs/kg", "source": "Root workbook, SUMMARY; rolled-part calculation present." }], "status": "Observed" },
+    { "key": "R_RM", "label": "Plate raw material rate", "values": [{ "value": 78, "unit": "Rs/kg", "source": "Both BOM worksheets; used on plate rows." }], "status": "Observed; differs from master plate values" },
+    { "key": "R_TUBE", "label": "Square tube raw material rate", "values": [{ "value": 78, "unit": "Rs/kg", "source": "Both BOM worksheets; used on square-tube rows." }], "status": "Observed; job-specific" },
+    { "key": "R_ROD", "label": "Round-bar raw material rate", "values": [{ "value": 80, "unit": "Rs/kg", "source": "HAW workbook, BOM, ROUND BAR row." }], "status": "Observed in one workbook" },
+    { "key": "R_CA6 / R_CA25 / R_CA26", "label": "Cutting allowance by actual thickness", "values": [{ "value": "6 mm → 8; 8–20 mm → 10; 30–70 mm → 15", "unit": "mm allowance", "source": "BOM rows in supplied workbooks. HAW also shows 2 mm → 8 and 5 mm → 10; examples do not establish universal tier boundaries." }], "status": "Observed values; do not infer ranges" },
+    { "key": "M1_R", "label": "Machining rate", "values": [{ "value": 500, "unit": "Rs/hr", "source": "Root workbook, MACHINING COST; matches Base Price Master M1_R." }, { "value": 400, "unit": "Rs/hr", "source": "HAW workbook, MACHINING COST; conflicts with the other workbook and master." }], "status": "Conflicting; master unchanged" },
+    { "key": "R_PRIMER", "label": "Primer / painting rate", "values": [{ "value": 35, "unit": "Rs/kg", "source": "Root workbook, PAINTING COST." }, { "value": 45, "unit": "Rs/kg", "source": "HAW workbook, PAINTING COST." }], "status": "Conflicting; master R_PAINT uses Rs/m²" },
+    { "key": "G_INSP1 / G_INSP2 / G_INSP3", "label": "Inspection tiers", "values": [{ "value": 2000, "unit": "Rs/job", "source": "Both summary sheets show a single inspection/documentation charge; neither provides three weight tiers." }], "status": "Required tier values not present" },
+    { "key": "W_BEV", "label": "Weld bevel rate", "values": [], "status": "Not found" },
+    { "key": "M_PLAIN", "label": "Plain-hole machining rule", "values": [], "status": "Not found" },
+    { "key": "M2_R / M3_R", "label": "Additional machine rates", "values": [], "status": "Not found" },
+    { "key": "M1_L / M1_W / M2_L / M2_W / M3_L / M3_W", "label": "Machine bed limits", "values": [], "status": "Not found" }
+  ]
+}
