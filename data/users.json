@@ -1,0 +1,17 @@
+{
+ "users": [
+  {
+   "id": "92257de0-e3df-433b-b740-b1c3dd4e4121",
+   "username": "Admin",
+   "name": "Admin",
+   "role": "admin",
+   "limit": null,
+   "active": true,
+   "salt": "05a5f9198cf8b1811ed4b44788156498",
+   "hash": "fa2be3d8e27d23a7485270383d277216e1dee9ce9aa20ba984af845844d72ae8db656411443ecc919c176d543e854bdd1675da07358afb86956b0135e3136df4",
+   "created": "2026-12-04T03:43:48.060Z",
+   "defaultPassword": true,
+   "lastLogin": "2026-12-05T10:54:06.760Z"
+  }
+ ]
+}
