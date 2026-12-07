@@ -9,7 +9,7 @@ const RFQ_MASTERS = (() => {
   const num = (v) => { const n = parseFloat(String(v == null ? '' : v).replace(/,/g, '')); return isFinite(n) ? n : null; };
   const today = () => new Date().toISOString().slice(0, 10);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  const empty = () => ({ version: 1, seeded: false, customers: [], rm: [], bop: [], usage: [], prices: [], rfqs: [] });
+  const empty = () => ({ version: 1, seeded: false, customers: [], rm: [], bop: [], usage: [], prices: [], rfqs: [], iis: [], iisSpec: [], tracker: [], trackerFmt: [], lpp: [] });
   let db = empty();
 
   /* ---------- storage ----------
@@ -17,7 +17,7 @@ const RFQ_MASTERS = (() => {
      Shared mode: when the server answers /api/whoami, every save sends only the records that changed
      (by id) to /api/sync; the server merges them and returns the shared data. Other users' changes
      arrive by polling every 20 s. localStorage keeps a copy so the page still opens if the server is down. */
-  const TABLES = ['customers', 'rm', 'bop', 'usage', 'prices', 'rfqs'];
+  const TABLES = ['customers', 'rm', 'bop', 'usage', 'prices', 'rfqs', 'iis', 'iisSpec', 'tracker', 'trackerFmt', 'lpp'];
   const SYNC = { shared: false, user: '', version: -1, base: null, counter: 0, sentCounter: 0, inflight: false, again: false, timer: null, poll: null, lastOk: null, error: '', seededSent: false };
   const emit = (name, detail) => { try { document.dispatchEvent(new CustomEvent(name, { detail })); } catch (e) { /* node tests */ } };
   function ensureIds() { TABLES.forEach((t) => { db[t].forEach((r) => { if (!r.id) r.id = uid(); }); }); }
@@ -100,15 +100,13 @@ const RFQ_MASTERS = (() => {
     catch (e) {
       SYNC.error = 'Signed in, but shared data could not be loaded: ' + e.message;
       emit('rfq-sync', status('error'));
+      clearTimeout(SYNC.retry); SYNC.retry = setTimeout(connect, 15000); // keep trying until the service answers
       return status('error');
     }
     SYNC.error = '';
     const local = db, migrated = (typeof localStorage !== 'undefined' && localStorage.getItem(KEY + '.migrated')) || '';
     const sid = String(server.data && server.data.seeded) + ':' + location.host + location.pathname;
     adopt(server);
-    // The server's existing seed state is authoritative. Do not resend the
-    // one-time template seed flag on a viewer's first master edit.
-    SYNC.seededSent = !!(server.data && server.data.seeded);
     if (migrated !== sid) {
       const ids = {}; TABLES.forEach((t) => { ids[t] = new Set(db[t].map((r) => r.id)); });
       let n = 0; TABLES.forEach((t) => { (local[t] || []).forEach((r) => { if (r.id && !ids[t].has(r.id)) { db[t].push(r); n++; } }); });
@@ -164,6 +162,29 @@ const RFQ_MASTERS = (() => {
       }
     });
     db.seeded = true; save(); return true;
+  }
+
+  /* Keep the RM / BOP rows that came from the Base Price Master in step with it. Whenever the Base Price Master is loaded or
+     edited, those rows take the current rate (and vehicle charge). Rows a user entered or changed by hand are never touched. */
+  function syncFromBasePrice(bp) {
+    if (!bp || !bp.values) return false;
+    const vehicle = Number(bp.values.R_VEH);
+    let changed = false;
+    (db.rm || []).forEach((r) => {
+      if (r.source !== 'Base price template' || !Object.prototype.hasOwnProperty.call(bp.values, r.code)) return;
+      const rate = Number(bp.values[r.code]);
+      let rowChanged = false;
+      if (Number.isFinite(rate) && Number(r.rate) !== rate) { r.rate = rate; rowChanged = true; }
+      if (Number.isFinite(vehicle) && Number(r.vehicle) !== vehicle) { r.vehicle = vehicle; rowChanged = true; }
+      if (rowChanged) { r.date = today(); changed = true; }
+    });
+    (db.bop || []).forEach((r) => {
+      if (r.source !== 'Base price template' || !Object.prototype.hasOwnProperty.call(bp.values, r.code)) return;
+      const rate = Number(bp.values[r.code]);
+      if (Number.isFinite(rate) && Number(r.rate) !== rate) { r.rate = rate; r.date = today(); changed = true; }
+    });
+    if (changed) save();
+    return changed;
   }
 
   function upsert(table, rec, key) {
@@ -430,6 +451,6 @@ const RFQ_MASTERS = (() => {
     return counts;
   }
 
-  return { load, save, data, replace, seedFromTemplate, setBasePriceProvider, upsert, findCustomer, addCustomer, classify, unitWeight, sectionKgPerM, barDims, recommendMaterial, recommendRate, rmCandidates, bopCandidates, cost, learn, setStatus, STATUSES, connect, status, pull, currentUser, me, flush, approval, logout, changePassword, users, APPROVAL_ONLY, NEEDS_APPROVAL, exportXlsx, importXlsx, norm, num, uid, today, realGrade };
+  return { load, save, data, replace, seedFromTemplate, syncFromBasePrice, setBasePriceProvider, upsert, findCustomer, addCustomer, classify, unitWeight, sectionKgPerM, barDims, recommendMaterial, recommendRate, rmCandidates, bopCandidates, cost, learn, setStatus, STATUSES, connect, status, pull, currentUser, me, flush, approval, logout, changePassword, users, APPROVAL_ONLY, NEEDS_APPROVAL, exportXlsx, importXlsx, norm, num, uid, today, realGrade };
 })();
 if (typeof module !== 'undefined') module.exports = RFQ_MASTERS;
