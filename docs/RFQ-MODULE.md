@@ -32,7 +32,7 @@ Open a screen directly with `index.html#rfqDashboard`, `#rfqWorkflow`, `#masters
 ## 0. Sign-in, roles and online approval
 
 ### Sign-in
-- **First sign-in:** user ID **Admin**, password **S1L1C0N**. A banner on the dashboard asks the
+- **First sign-in:** user ID **Admin**; the password is printed by the server on first start and saved in `data/FIRST-ADMIN-PASSWORD.txt` (or set it beforehand with the `INITIAL_ADMIN_PASSWORD` environment variable). Delete the file after changing the password. A banner on the dashboard asks the
   administrator to change it. Change it at once (menu at the top right → Change password), because this
   default is written in this document.
 - **Passwords** are stored only as salted scrypt hashes in `users.json`, never in plain text. They
@@ -358,7 +358,7 @@ Rename-Item web.config.shared web.config
 iisreset
 ```
 
-6. Open the site. The sign-in screen appears. Sign in as **Admin / S1L1C0N**, change the password
+6. Open the site. The sign-in screen appears. Sign in as **Admin** with the password from `data/FIRST-ADMIN-PASSWORD.txt`, change the password
    (menu at the top right), then add users under **Users**.
 
 Use HTTPS (an IIS binding with a certificate) if the site is reached from outside your office network,
@@ -372,7 +372,7 @@ HTTPS.
 - **Restoring a backup:** stop the task, copy `backups\rfq-data-<date>.json` over `rfq-data.json`,
   then start the task.
 - **Administrator password lost:** stop the task and rename `users.json`. On the next start, Admin /
-  S1L1C0N is created again; the other users must be added again.
+  a new random password (in `FIRST-ADMIN-PASSWORD.txt`) is created again; the other users must be added again.
 - **One PC without IIS:** run `node server.js` and open http://localhost:8080. Sign-in works the same way.
 - **Without the service** (plain static IIS with the original `web.config`), the app opens without
   sign-in and keeps data per browser. Approvals need the service. Use this mode only for a quick look,
@@ -399,6 +399,178 @@ number (`?v=2026.12.03-4`), so browsers load the new files straight away instead
 When you change a CSS or JS file yourself, raise that number in both HTML files.
 
 ---
+
+## 3D. Incoming inspection (IIS)
+
+Tab **Incoming inspection (IIS)**. Links the won quotation to goods receipt: what was costed is what is inspected.
+
+**Inspection plan from a quotation.** Pick a saved RFQ (Won ones are listed first) and press *Build inspection plan*.
+- Raw material is grouped by specification (grade check list) and thickness / section. The kg for the lot is the line
+  weight (or BOM weight, or L x B x T x 7.85e-6) x quantity through the assembly levels x lot.
+- Bought-out lines are listed with their quantity for the lot. Lines with a scope other than MTPL are left out.
+- *Customer special requirements* (e.g. UT above 12 mm, E350 for all plates, MTC 3.1) is copied to each IIS.
+- *Create IIS* on a row opens a pre-filled sheet; the row then shows the IIS numbers raised and their decision.
+- *Export plan (Excel)* gives the plan for Stores / Purchase.
+
+**IIS sheet.** Numbered `IIS/U2/YY-YY/NNNN` by financial year. Two formats, as in the plant's existing sheet:
+- `MTC/U2/QA/F-IIS-01` raw material: visual, thickness, width, length, flatness, weight vs invoice (+/-1.5%), heat-no.
+  marking, MTC 3.1 review, then the grade checks from the MTC (C, Mn, S, P, CE, yield, tensile, elongation, impact).
+- `MTC/U2/QA/F-IIS-02` bought-out / machined: visual, critical dimensions, bore / thread, finish, hardness, material TC,
+  marking, quantity (fastener and bush check lists have their own items).
+- Header: GRPO no. / date, supplier, invoice / DC, PO, item code, description, grade, qty, heat no., MTC no., storage
+  location, customer and quotation number.
+- Five observation columns per check. Type a number for measured checks and OK / NOT OK for the others; each row's
+  result and the overall result (OK / NOT OK / Incomplete) are worked out automatically.
+- The thickness tolerance and minimum yield strength follow the nominal thickness (e.g. 10 mm plate: 9.7 to 10.8 mm;
+  E250 yield 250 MPa below 20 mm, 240 MPa for 20 to 40 mm). *Rebuild check list from master* refreshes them.
+
+**QA decision** (checked on the server, not only in the browser):
+- Pending / On hold can be set by anyone who can edit. *Accepted*, *Accepted under deviation* and *Rejected* only by
+  approvers and administrators.
+- *Rejected* needs an NCR number; *Accepted under deviation* needs the deviation text in Remarks.
+- The server stamps who decided and when, and locks the IIS. Only an administrator can change or delete a locked IIS;
+  an estimator can delete only their own undecided IIS. Every change is in the audit log.
+
+**Exports.** *Export this IIS (Excel)* gives the F-IIS-01/02 layout with live result formulas, overall result and the
+Received / Inspected / Approved signature boxes. *Print* opens an A4 landscape print view. *Export register (Excel)*
+gives the filtered register (tick *with IIS sheets* to add each IIS as its own sheet, up to 60).
+
+**IIS specification master.** 13 check lists: IS 2062 E250 A / BR / C, E350 BR (used for S355), Hardox 400 / 450,
+EN8, EN3B, IS 4923 YST 310 hollow sections, other raw material, fasteners, bushes / bearings, other bought-out. Each has
+a match pattern on the grade / description (S275 and S235 map to E250 BR, S355 to E350 BR). The limits are typical
+values from the standards and SSAB data sheets: QA must confirm them against the current standard, PO and customer
+drawing. Approvers and administrators press *Save defaults as master* once, then edit limits in place.
+
+## 3E. Checks when an RFQ is saved
+
+- **Duplicate RFQ.** Saving a new RFQ for the same customer, main drawing and revision as an existing one asks first
+  and lists the existing RFQ numbers and prices. Open the existing one from the dashboard to revise it instead.
+- **BOM weight check.** Plates whose BOM weight differs from L x B x T x 7.85e-6 by more than 10% are listed under the
+  RFQ screen after saving, so a wrong weight or size is corrected before the price goes out.
+
+## 3F. RFQ tracker - branch-wise and year-wise (Format F/MKT/01)
+
+Tab **RFQ tracker · branch & year**. Keeps the existing enquiry registers in the app and gives them back in the same Excel format.
+
+**Load tracker (Excel).** Pick the tracker workbook (e.g. `RFQ_Tracker_FY25-26.xlsx`). Every sheet is listed:
+- Sheets with an enquiry register heading (Sl. No., MTPL ENQ NO., Customer, ...) are ticked; *Remarks* is skipped;
+  hidden sheets (TE CUSTOMER, the weekly status sheet) are listed but not ticked.
+- **Branch** comes from the sheet name (UNIT 1 / 2 / 3 / 4, UNIT 1 & 4, Additive Manufacturing) and **financial year**
+  from the name (2025-26 ...). Sheets without them get a guess marked *guessed - check*; change before loading.
+  A blank year means each row takes the year of its received / RFQ date.
+- In a combined sheet (UNIT 1 & 4) each row's branch comes from its UNITS column or enquiry number (-U4- = UNIT 4).
+- Rows are matched by register + enquiry number, so loading the same or a newer workbook again **updates** rows and
+  adds new ones; nothing is deleted unless *Replace* is ticked for that sheet.
+- Each sheet's layout is stored: title rows, heading row, column order and headings, widths, styles, the formula
+  column (Total value = qty x project value on the UNIT 2 lists), the *Format No.: F/MKT/01* footer and the
+  summary block (TOTAL NO OF ENQUIRY, QUOTED, WON, ...).
+
+**Working in the app.** Filter by year, branch, register, status or any text. The tiles give enquiries, quoted, quote
+ratio, won, win ratio and the status counts; the *Branch x financial year* table shows the counts per unit and year
+(click a number to filter). Choose a register to see its own columns. Click a row to edit it; *New enquiry*
+(register selected) takes the next enquiry number of that register (e.g. MTPL/2025-26/046) and today's date.
+
+**Export to Excel (same format).** One sheet per register, in the original sheet order and with the original sheet
+names, headings, widths, styles, footer and summary block (counts recalculated, ratios as formulas). The export
+follows the filters: pick a branch and / or year to get only those registers and rows. Serial numbers are
+renumbered, dates are written as real dates (dd-mm-yyyy), headings are frozen and the filter row is set. Tick
+*add branch-FY summary sheet* for an extra sheet with the branch x year status counts.
+
+**Shipped with the tracker.** `templates/tracker-seed.json` holds RFQ_Tracker_FY25-26.xlsx (9 registers, 895 enquiries;
+TE CUSTOMER and the weekly status sheet not included). The server loads it once, on start, when the tracker is empty;
+after that the tracker is kept in the app (load a newer workbook to update it).
+
+**Dashboards.** The tracker tab shows tiles and charts for the current filters; the RFQ dashboard has an *Enquiry
+tracker · all branches* block (current financial year by default, with year / branch pickers): enquiries by month
+stacked by branch, status by branch, top customers, workload by assigned person and the oldest pending enquiries
+(overdue against the MTPL due date first; click to open).
+
+**Customer-wise RFQ status · branch-wise.** One row per customer (names matched ignoring case, spaces, punctuation and
+PVT / LTD / LIMITED / INDIA), with the branches it sent enquiries to, total, status counts (pending, quoted,
+potential, won, hold, regret, closed, lost), quote % and win % (of quoted) and the last enquiry date. Click a customer to
+see one line per branch; click a branch line to list those enquiries below. Follows the year / branch / register
+filters; sort by most enquiries, most pending, most won, latest or A-Z. *Export customer status (Excel)* gives the same
+table (customer total line + branch lines), and the main export adds it as the sheet CUSTOMER-BRANCH STATUS.
+
+**Manual entry (New enquiry).** Choose the branch (UNIT 1-4, Additive) and financial year; the enquiry goes into that
+branch's register for the year, with the same columns as the Excel sheet and the next enquiry number (continuing the
+last number as written, e.g. MTPL/2026-27/E026, U3-RFQ-26-27-052). For a year that has no register yet (e.g. UNIT 4
+2027-28) a new register is created in the same format as the branch's latest one (sheet UNIT 4 RFQ LIST_2027-28,
+first number MTPL-U4-2027-28-0001); it is exported as its own sheet.
+
+**Customer e-mail & files.** Each enquiry can carry the customer's RFQ e-mail and documents: drag the mail from Outlook
+(saved as .msg) or drop .eml, PDF, Office, image, CAD (.dwg, .dxf, .step, .igs) or zip files - max 25 MB each. A .eml
+e-mail fills empty Project (subject), Customer representative (sender) and the RFQ / received dates. Files are stored
+on the server in `data\attachments\<id>\` (back this folder up with the data folder) and are downloaded only by
+signed-in users; estimators can remove only their own files, approvers / administrators any. A 📎 count shows in the
+enquiry list. Attachments are not written into the Excel export (the export keeps the register format).
+
+Data notes from the first load (05-12-2026): Additive sheet row 138 (MTPL-U1-FY25-3D115) has RFQ date 27-06-2028,
+which puts it in FY 2028-29: correct the date in the app.
+
+## 3G. Last purchase price (LPP) from SAP
+
+**Source.** The SAP purchase / goods-receipt register exported to Excel (columns *Item No., Item/Service Description,
+Quantity, Inventory UoM, Price, Posting Date, Customer/Vendor Name, BRANCH, Goods Receipt PO No, Group Name, Canceled*).
+Masters & price list → *Last purchase price · SAP purchase register* → **Load SAP register (Excel)** (approvers and
+administrators). All sheets of the workbook are read; only RAW MATERIALS and BOUGHT OUT PARTS rows of purchase orders /
+goods receipts, not cancelled, in INR, with a price are used; duplicate rows across sheets are counted once.
+This build ships `templates/lpp-seed.json` from u2_cost_details.xlsx (3,464 purchase lines, 488 items: 279 raw
+material, 209 bought-out), loaded once when the server starts with no LPP data.
+
+**Locked.** Last purchase prices cannot be typed or edited - not in the screen and not through the server (edits are
+refused with a note). To update, load a newer SAP register; the table shows last price, date, vendor, branch,
+previous price (with % change), 12-month weighted average and min-max, number of purchases; hover a row for the last
+8 purchases.
+
+**On the RFQ screen** every line shows a locked *Last purchase 🔒* column (price, date, vendor, branch, SAP item code,
+previous price) when a purchase fits the line:
+- plates / sheets: same thickness and grade family (E250 incl. S275 / S235, E350 incl. S355, Hardox, SS, EN8 ...),
+  exact grade (e.g. E250BR) preferred; latest purchase wins;
+- tubes, sections, bars: same shape (SHS, RHS, pipe, angle, channel, beam, flat, round) and size;
+- bought-out: same SAP item code, or description match >= 50 % with the same thread size (M12 ...).
+With *Recommend from last purchase price* ticked (default) the recommended rate = last purchase price + vehicle
+(raw material, Rs 1.50/kg from the RM master) and the note shows the master rate for comparison; purchases older
+than 6 months are marked *check*. A rate typed by the estimator (or from Excel) always wins and is marked *entered*.
+Untick to go back to master / history rates.
+
+## 3H. BOM in our format (2A RAW MATERIAL)
+
+Below the RFQ lines the screen shows the generated BOM in the company format used for the Hailstone / Propel quotes:
+No | MAIN PART (L1) | CHILD PART (L2) | SUB-CHILD (L3) | SUB-SUB-CHILD (L4+) | Description | Plate / Tube / I-beam / Rod /
+Section | SIZE | THK / SEC | QTY (per set) | DRG KG / PC | RM KG / PC | RM KG TOTAL | RATE | RM COST | SCRAP (-) | NET RM |
+REMARK.
+- Numbering 1 / 1.1 / 1.1.1 from the BOM structure; when the drawing has no assembly line, the main drawing number and
+  title (e.g. HT45-BEAK-ASSY-1 · HT45-BEAK ASSEMBLY RH) become the L1 row.
+- Shaded assembly rows carry the drawing kg, RM kg, RM cost, scrap and net RM of their parts; a yellow TOTAL row closes.
+- RATE comes from the RFQ line (entered, last purchase + vehicle, or master); REMARK states grade and rate basis and
+  flags drawing weights that differ by more than 10 % from the size.
+- *Export BOM (Excel, our format)* writes sheet "2A RAW MATERIAL" with live formulas (RM KG TOTAL = RM KG/PC x QTY,
+  RM COST = RM KG TOTAL x RATE, NET = RM COST - SCRAP, assembly rows SUBTOTAL), header block (customer, drawing,
+  part name, RFQ no., date, lot) and filters. The BOM follows any change made in the RFQ lines.
+- **Edit in place.** Every white box can be changed: part no., description, type (plate / tube / section / rod /
+  bought-out / assembly / other), size (plates as L x B), THK, QTY per set (stored as qty per assembly), drawing kg,
+  rate (yellow = entered) and your remark. The main assembly number / name (L1) can be changed too.
+- **Lines not on the drawing.** *+ Add line (not in drawing)* adds a part under the main assembly; *+ part* on any
+  assembly row adds a part under that assembly. Added lines are marked *added*; the system suggests grade and rate
+  (last purchase / master) as for drawing lines. *×* deletes a line (with its parts).
+- **Save** stores the RFQ (status In costing) with all edits and added lines; reopen it from the RFQ dashboard.
+- **BOM report:** *Download PDF* opens the report (A4 landscape, header block, totals, Prepared / Checked / Approved)
+  ready to print or save as PDF; *Download Excel* gives the 2A RAW MATERIAL sheet with formulas.
+
+## 3I. Quotation amendments (R00, R01 ...)
+
+- Every quotation carries an **amendment number**, starting at **R00**. It appears in the quotation details, in the
+  preview title, in the Excel quotation (Quotation No. "RFQ-... / R01"; from R01 an *Amendment* line with the reason
+  and "supersedes R00") and in the file name (Quotation_<customer>_<number>_R01.xlsx).
+- Downloading a quotation **issues** that amendment: date, user, price per set, lot total and reason are recorded in
+  the RFQ's amendment history (shown at the top of the preview) and the RFQ is saved.
+- **Regenerate (same amendment)** refreshes the preview with the current lines and Base Price Master values.
+- **Regenerate as amendment R0n** asks for the reason (required), moves to the next number and re-runs the same
+  checks; download to issue it. If an issued amendment's price no longer matches, the preview warns and points to
+  this button.
+- The RFQ dashboard register shows the current amendment (e.g. R01) next to the RFQ number. A price change after
+  approval still needs approval again (server rule).
 
 ## 4. Files
 
@@ -446,19 +618,3 @@ The new **Generate Quotation** workflow collects per-quotation customer, enquiry
 Final download uses the existing RFQ costing formula and the saved values from the 38-row Base Price Master. It does not require extra names found only in the HAILSTONE reference workbook, nor import those rates. It does not add separate cutting, welding, machining, primer, bending, rolling or fixture calculations that the current RFQ workflow does not support. The quotation preview and `2 MAIN` remarks identify that scope; the existing RFQ engine continues to block lines that lack a usable rate or weight.
 
 Values shown only in the reference workbook remain excluded from the Base Price Master and quotation calculations. Matching Base Price Master parameters are used exactly as saved.
-
----
-
-## Drawing number, description and grade in the customer quotation
-
-- **Drawing No.** is the part's own drawing: the matched child drawing's number, otherwise the BOM part number. It is
-  never the number of the main / parent drawing the BOM was read from.
-- **Description** comes from the same document as the drawing number: the BOM line (or what you or the customer's Excel
-  entered). The child drawing's title is used when the BOM line has no description, or when the child drawing was
-  matched under a different number.
-- **Grade** is the part's own MATERIAL / GRADE cell. A part without one inherits the sheet's title-block material only if it
-  is a fabricated part; bolts, washers and other hardware and sub-assemblies stay blank. "AS PER BOM" is never taken as a
-  grade. A grade you type, or one from the customer's Excel, is what the quotation prints. A grade only *suggested* from
-  past quotations is not printed.
-- The terms block and totals move down with the item rows, so quotations with more than 7 parts keep every description.
-- Checks: `node tests/regress.js` and `node tests/build-check.js` (Node 16+, no install needed).
