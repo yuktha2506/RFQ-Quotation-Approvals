@@ -15,7 +15,7 @@
     document.dispatchEvent(new CustomEvent('base-price-loaded'));
   }
   async function load() {
-    var response = await fetch('api/base-price', { credentials: 'same-origin', cache: 'no-store' });
+    var response = await fetch('api/base-price?_=' + Date.now(), { credentials: 'same-origin', cache: 'no-store', headers: { 'Cache-Control': 'no-cache' } });
     var body = await response.json();
     if (!response.ok) throw Error(body.error || 'Base Price Master could not be loaded.');
     var keys = new Set((body.rows || []).map(keyOf));
