@@ -20,6 +20,7 @@ const CORE = (() => {
       .map((r) => r.parts.sort((a, b) => a.x - b.x).map((p) => p.str.trim()).join(' ').replace(/\s+/g, ' ').trim());
   }
 
+  /* ---------- classification ---------- */
   function classify(desc, partNo) {
     const d = (desc || '').toUpperCase();
     if (/\b(PIPE|TUBE|RHS|SHS|CHS|ERW)\b|\bNB\b/.test(d)) return 'TUBE';
@@ -81,6 +82,7 @@ const CORE = (() => {
     return row;
   }
 
+  /* ---------- parse the drawing ---------- */
   const ROW_RE = /(?:^|\s)(\d{1,3})\s+([A-Z0-9][A-Z0-9_.\/]*(?:-[A-Z0-9_.\/]+)+)\s+([A-Za-z].*?)\s+(\d{1,4})\s+(\d+(?:\.\d+)?)\s*$/;
 
   function parseDrawing(pages) {
