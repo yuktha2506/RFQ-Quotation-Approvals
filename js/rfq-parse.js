@@ -119,8 +119,14 @@ const RFQ_PARSE = (() => {
     /\b(?:AL|AA)\s*\d{4}(?:\s*[-]?\s*[HT]\d{1,4})?\b/gi,
     /\b(?:6061|6063|5052)(?:\s*[-]?\s*T\d)?\b/gi,
   ];
+  const G_FASTENER = [
+    // Bolts / nuts / screws: standard + property class ("BS3692 GR10", "IS 1367 CL 8.8") or a bare class ("GR 8.8", "CLASS 10.9").
+    /\b(?:BS\s*-?\s*3692|BS\s*-?\s*4190|IS\s*:?\s*1367|ISO\s*898(?:-\d)?)\s*[-,:]?\s*(?:(?:GR(?:ADE)?|CL(?:ASS)?)\.?\s*)?\d{1,2}(?:\.\d)?\b/gi,
+    /\b(?:GR(?:ADE)?|CL(?:ASS)?|PC)\.?\s*(?:\d{1,2}\.\d|4|5|6|8|10|12)\b(?!\s*(?:MM|X))/gi,
+  ];
   const G_WEAK = [/\b(?:HR|CR|GP)\s*SHEET\b/gi, /\bMILD\s*STEEL\b/gi, /\bGI\b/gi, /\bMS\b/gi];
-  function findGrade(text) {
+  /* noFasteners: leave out bolt / nut property classes (GR 8.8, BS3692 GR10) when scanning a whole drawing for ITS material. */
+  function findGrade(text, noFasteners) {
     const t = String(text == null ? '' : text);
     if (!t.trim()) return '';
     let best = null;
@@ -134,7 +140,7 @@ const RFQ_PARSE = (() => {
         if (!best || score > best.score || (score === best.score && m.index < best.at)) best = { v, score, at: m.index };
       }
     });
-    consider(G_STRONG, 0); consider(G_WEAK, 50);
+    consider(G_STRONG, 0); if (!noFasteners) consider(G_FASTENER, 0); consider(G_WEAK, 50);
     if (!best) return '';
     // Normalize compact title-block spellings to the full IS designation so
     // the UI/output consistently shows the standard, grade, and sub-grade.
@@ -175,7 +181,7 @@ const RFQ_PARSE = (() => {
   }
   /* Rows that must NOT inherit the drawing's title-block material: purchased hardware and sub-assemblies.
      (A bolt on a frame drawing marked MATERIAL IS 2062 E250 is not made of E250.) */
-  const HARDWARE_RE = /\b(?:BOLT|NUT|WASHER|SCREW|STUD|RIVET|CIRCLIP|COTTER|GROMMET|BEARING|O-?RING|OIL\s*SEAL|GASKET|SPRING|HINGE|HANDLE|KNOB|CASTOR|WHEEL|MOTOR|GEARBOX|COUPLING|CHAIN|SPROCKET|BELT|PULLEY|LATCH|SWITCH|CABLE|PLUG|GLAND|NIPPLE|VALVE|FITTING|ANCHOR|FASTENER|CLAMP)\b/i;
+  const HARDWARE_RE = /\b(?:BOLT|NUT|WASHER|SCREW|STUD|RIVET|CIRCLIP|COTTER|GROMMET|BEARING|O-?RING|OIL\s*SEAL|GASKET|SPRING|HINGE|HANDLE|KNOB|CASTOR|WHEEL|MOTOR|GEARBOX|COUPLING|CHAIN|SPROCKET|BELT|PULLEY|LATCH|SWITCH|CABLE|PLUG|GLAND|NIPPLE|VALVE|FITTING|ANCHOR|FASTENER|CLAMP|PIPES?|RODS?|HOSES?|RUBBER|STRAINERS?|BREATHERS?|THREAD(?:ED)?\s*BUSH(?:ES|ING|INGS)?|SPRINGS?)\b/i;
   const ASSEMBLY_RE = /\b(?:ASSY|ASSEMBLY|SUB[\s-]?ASSY|SUB[\s-]?ASSEMBLY)\b/i;
   const inheritsDrawingGrade = (r) => !(HARDWARE_RE.test(String(r.desc || '')) || ASSEMBLY_RE.test(String(r.desc || '')) || /(?:^|[-_ ])STD(?:[-_ ]|$)/i.test(String(r.partNo || '')));
 
@@ -248,6 +254,8 @@ const RFQ_PARSE = (() => {
     thk: /^(THK|THICKNESS|PLATE THK|SHEET THK)$/,
     size: /^(SIZE|BLANK SIZE|CUT SIZE|STOCK SIZE|RAW SIZE|RM SIZE|DEVELOPED SIZE|FLAT SIZE)$/,
     customer: /^(CUSTOMER|CLIENT|CUSTOMER NAME|CLIENT NAME|FOR|OWNER)$/,
+    // Some title blocks label the drawing number "PART NUMBER" / "PART NO". Used when no DRAWING NUMBER field exists.
+    partNumber: /^(PART NO|PART NUMBER|PART NO\.?|PART #|PART CODE|PARTNO|P\/N|PN)$/,
     qty: /^(QTY|QUANTITY|QTY\/ASSY|NO OFF)$/,
     assemblyQty: /^(ASSEMBLY QTY|ASSY QTY|QTY OF ASSEMBLIES|NO OF ASSEMBLIES)$/,
   };
@@ -320,11 +328,12 @@ const RFQ_PARSE = (() => {
     // (bolts, washers ...) and sub-assemblies never inherit: the title block describes the plates and sections.
     const pageGrades = pageBlocks.map((block, index) => gradeOf(block.material) || notesByPage[index]).filter(Boolean);
     const uniquePageGrades = Array.from(new Set(pageGrades));
-    const explicitRowGrades = coreRows.concat(generic.rows).map((r) =>
+    // A bought-out part's own spec (nut grade, spring steel ...) must not become the drawing's material.
+    const explicitRowGrades = coreRows.concat(generic.rows).filter((r) => inheritsDrawingGrade(r)).map((r) =>
       [gradeOf(r.grade), gradeOf(r.material), gradeFromDescription(r.desc)].find(Boolean) || ''
     ).filter(Boolean);
     const uniqueRowGrades = Array.from(new Set(explicitRowGrades));
-    const textGrade = findGrade(allText);
+    const textGrade = findGrade(allText, true);
     const coreMetaGrade = gradeOf(core && core.meta.material);
     // The core parser can mistake a short token (for example C20) for the
     // drawing material. Prefer a fully qualified standard found in the PDF text.
@@ -362,7 +371,7 @@ const RFQ_PARSE = (() => {
       if (!r.desc && genericRow && genericRow.desc) r.desc = genericRow.desc;
     });
     // drawing number
-    let drgNo = (tbAll.drgNo || '').split(/\s{2,}/)[0];
+    let drgNo = (tbAll.drgNo || tbAll.partNumber || '').split(/\s{2,}/)[0];
     if (!/\d/.test(drgNo) || drgNo.length < 4) drgNo = ''; // a drawing number has digits; SHEET / SKD / DATE are neighbouring captions
     const drgNoSource = drgNo ? 'title block' : (core && core.meta.drgNo ? 'drawing parser' : (fileName ? 'filename' : 'missing'));
     if (!drgNo && core && core.meta.drgNo) drgNo = core.meta.drgNo;
@@ -382,6 +391,16 @@ const RFQ_PARSE = (() => {
     return { meta, rows, text: allText, pageCount: pages.length, tables: generic.headers.length || (coreRows.length ? 1 : 0), format: useCore ? 'existing format' : (generic.rows.length ? 'generic BOM table' : 'no BOM') };
   }
 
+  /* Stock code in the MATERIAL column of some drawings: "6MM_PLT" / "10MM_PLT" = plate, thickness in mm;
+     "57.1X9.5_HFS" = hollow section, outer diameter x wall; "100X100X6_HFS" = square / rectangular hollow section, last number = wall. */
+  function parseMaterialStock(text) {
+    const t = String(text || '').toUpperCase().replace(/[×*]/g, 'X').replace(/\s+/g, ' ').trim();
+    let m = t.match(/^(\d+(?:\.\d+)?)\s*MM[\s_-]*(?:PLT|PLATE|PL|SHEET|SHT)\b/);
+    if (m) return { kind: 'PLATE', thk: num(m[1]) };
+    m = t.match(/^(\d+(?:\.\d+)?)\s*X\s*(\d+(?:\.\d+)?)\s*(?:X\s*(\d+(?:\.\d+)?))?[\s_-]*(?:HFS|CFS|RHS|SHS|CHS)\b/);
+    if (m) return { kind: 'TUBE', thk: num(m[3] != null ? m[3] : m[2]), section: m[3] != null ? m[1] + 'X' + m[2] : 'OD ' + m[1] };
+    return null;
+  }
   function toLine(r) {
     const base = CORE_REF ? CORE_REF.buildRow({ sno: r.sno, partNo: r.partNo, desc: [r.desc, r.size].filter(Boolean).join(' '), qty: r.qty, wt: r.bomWt }) : { type: 'OTHER', thk: 0, l: 0, b: 0, tubeLg: 0 };
     const out = Object.assign({}, base, { desc: r.desc, page: r.page, extraction: r.extraction, grade: gradeOf(r.material) || findGrade(r.desc), material: r.material, size: r.size, remarks: r.remarks, bomWt: r.bomWt });
@@ -389,6 +408,13 @@ const RFQ_PARSE = (() => {
     // "LUG 16 THK X 120 X 150", "GUSSET 10THK 100X100": thickness + size means a plate part even without the word PLATE
     if (out.type === 'OTHER' && parseThk(text) && parseSize(text)) out.type = 'PLATE';
     applyDims(out, text, r.thk);
+    // The MATERIAL column states the stock explicitly (e.g. 6MM_PLT), so it decides the thickness.
+    const stock = parseMaterialStock(r.material);
+    if (stock && stock.thk) {
+      out.thk = stock.thk; out.thkSrc = 'material column';
+      if (stock.kind === 'PLATE' && out.type === 'OTHER') out.type = 'PLATE';
+      if (stock.kind === 'TUBE' && out.type === 'OTHER') out.type = 'TUBE';
+    }
     return out;
   }
   function applyDims(row, text, thk) {
@@ -435,6 +461,6 @@ const RFQ_PARSE = (() => {
     return best && !best.tie ? best : (best && best.tie ? Object.assign(best, { ambiguous: true }) : null);
   }
 
-  return { lines, parse, detail, matchLine, extractTables, titleBlock, parseSize, parseThk, findGrade, norm, toLine };
+  return { lines, parse, detail, matchLine, extractTables, titleBlock, parseSize, parseThk, parseMaterialStock, findGrade, norm, toLine };
 })();
 if (typeof module !== 'undefined') module.exports = RFQ_PARSE;
