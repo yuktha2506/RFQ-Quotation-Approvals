@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RFQ &amp; Quotation Approvals · Micro Tech CNC Group</title>
 <link rel="icon" href="css/logo.png">
-<link rel="stylesheet" href="css/app.css?v=2026.12.05-15">
+<link rel="stylesheet" href="css/app.css?v=2026.12.05-16">
 <script src="js/theme.js?v=2026.12.04-2"></script>
 </head>
 <body>
@@ -34,7 +34,9 @@
 <main class="inner">
   <nav class="tabs" role="tablist" aria-label="Screens">
     <button type="button" role="tab" class="tab" data-tab="rfqDashboard" aria-selected="true">RFQ dashboard</button>
+    <button type="button" role="tab" class="tab" data-tab="trackerPanel" aria-selected="false">RFQ tracker · branch &amp; year</button>
     <button type="button" role="tab" class="tab" data-tab="rfqWorkflow" aria-selected="false">RFQ · Main &amp; sub drawings</button>
+    <button type="button" role="tab" class="tab" data-tab="iisPanel" aria-selected="false">Incoming inspection (IIS)</button>
     <button type="button" role="tab" class="tab" data-tab="mastersPanel" aria-selected="false">Masters &amp; price list</button>
     <button type="button" role="tab" class="tab" data-tab="usersPanel" aria-selected="false" hidden id="usersTab">Users</button>
   </nav>
@@ -64,9 +66,36 @@
         <figure class="dash-card wide"><figcaption><b>Needs attention</b><span>Open RFQs that are overdue, due within 7 days, or have unpriced lines</span></figcaption><div id="dashActions"></div></figure>
       </div>
     </div>
+    <div id="dashTracker">
+      <div class="hd"><div><h2>Enquiry tracker · all branches</h2><span class="note" id="dtNote"></span></div><div class="export"><select id="dtFy" aria-label="Financial year"></select><select id="dtBranch" aria-label="Branch"></select><button class="btn ghost sm" id="dtOpen" type="button">Open RFQ tracker</button></div></div>
+      <div class="bd" id="dtBody"></div>
+    </div>
     <div class="hd"><div><h2>RFQ register</h2><span class="note" id="dashCount"></span></div></div>
     <div class="bd scroll" id="dashTable"></div>
   </section>
+  <section class="card" id="trackerPanel" hidden>
+    <div class="hd"><div><h1>RFQ tracker · branch &amp; year</h1><span class="note">Enquiry registers (Format F/MKT/01) for every unit and financial year. Load the existing tracker workbook, keep it up to date here, and export it again in the same format.</span></div>
+      <div class="export"><input type="file" id="trkFile" accept=".xlsx" hidden><button class="btn ghost sm" id="trkImportBtn" type="button">Load tracker (Excel)</button><button class="btn ghost sm" id="trkNew" type="button">New enquiry (manual entry)</button><label class="note"><input type="checkbox" id="trkWithSummary" checked> add summary sheets (branch-FY, customer-branch)</label><button class="btn" id="trkExport" type="button">Export to Excel (same format)</button></div></div>
+    <div class="bd">
+      <div class="trk-health" id="trkHealth" hidden></div>
+      <div class="empty" id="trkEmpty">No tracker loaded yet. Press <b>Load tracker (Excel)</b> and pick the RFQ tracker workbook (e.g. RFQ_Tracker_FY25-26.xlsx). Every sheet with an enquiry register is listed so you can set its branch and year before loading.</div>
+      <div class="trk-filters"><select id="trkFy"></select><select id="trkBranch"></select><select id="trkFmt"></select><select id="trkStatus"></select><input id="trkSearch" placeholder="Search enquiry no, customer, project, person, remarks"><button class="btn ghost sm" id="trkClear" type="button">Clear filters</button></div>
+      <p class="note" id="trkCustChip" hidden></p>
+      <div id="trkTiles" class="tiles mt"></div>
+      <p class="status" id="trkMsg"></p>
+    </div>
+    <div class="bd" id="trkDash" hidden></div>
+    <div class="hd"><div><h2>Customer-wise RFQ status · branch-wise</h2><span class="note" id="trkCustNote"></span></div>
+      <div class="export"><select id="trkCustSort" aria-label="Sort customers"><option value="total">Most enquiries first</option><option value="pending">Most pending first</option><option value="won">Most won first</option><option value="last">Latest enquiry first</option><option value="name">Customer A-Z</option></select><button class="btn ghost sm" id="trkCustExpand" type="button">Expand all</button><button class="btn ghost sm" id="trkCustXls" type="button">Export customer status (Excel)</button></div></div>
+    <div class="bd scroll" id="trkCust"></div>
+    <div class="hd"><div><h2>Branch × financial year</h2><span class="note">Click a number to filter. Quoted includes won, potential and lost.</span></div></div>
+    <div class="bd scroll" id="trkMatrix"></div>
+    <div class="hd"><div><h2>Enquiries</h2><span class="note" id="trkCount"></span></div><span class="note">Pick a register to see and edit its own columns. Click a row to edit.</span></div>
+    <div class="bd scroll" id="trkTable"></div>
+    <dialog id="trkImportDlg" class="quote-dialog trk-dialog"><div class="hd"><h2>Load RFQ tracker</h2></div><div class="bd" id="trkImportBody"></div><div class="bd" style="display:flex;gap:8px;justify-content:flex-end"><button class="btn ghost" type="button" id="trkImportCancel">Cancel</button><button class="btn" type="button" id="trkImportGo">Load ticked sheets</button></div></dialog>
+    <dialog id="trkEditDlg" class="quote-dialog trk-dialog"><div class="hd"><h2 id="trkEditTitle">Enquiry</h2></div><div class="bd" id="trkEditBody"></div><div class="bd" style="display:flex;gap:8px;justify-content:flex-end"><button class="btn ghost" type="button" id="trkDel">Delete</button><button class="btn ghost" type="button" id="trkCancel">Close</button><button class="btn" type="button" id="trkSave">Save</button></div></dialog>
+  </section>
+
   <section class="card" id="rfqWorkflow" hidden>
     <div class="hd"><h1>RFQ quotation</h1><span class="note">1 Customer · 2 Main drawing · 3 Sub-part drawings / Excel · 4 Review recommendations · 5 Quote</span></div>
     <div class="bd">
@@ -106,29 +135,34 @@
     <div hidden><input id="rfqConv" type="number" value="0"><button id="rfqSave" type="button">Save draft</button></div>
   </section>
 
-<dialog id="manualPartDialog" class="dlg quote-dialog" aria-labelledby="manualPartTitle">
-  <form method="dialog" id="manualPartForm">
-    <h2 id="manualPartTitle">Add part manually</h2>
-    <p class="note">Enter a part number and quantity. HT/PLT-coded parts and descriptions beginning with BEND PLT, BENT PLT, PLT or PLATE are grouped as BOM; other coded parts are grouped as bought-outs.</p>
-    <div class="fields tight">
-      <div class="fld"><label for="manualPartNo">Part number *</label><input id="manualPartNo" required maxlength="120" autocomplete="off"></div>
-      <div class="fld"><label for="manualPartDrawing">Drawing number (optional)</label><input id="manualPartDrawing" maxlength="120" autocomplete="off"></div>
-      <div class="fld wide"><label for="manualPartDesc">Description</label><input id="manualPartDesc" maxlength="500" autocomplete="off"></div>
-      <div class="fld"><label for="manualPartQty">Quantity *</label><input id="manualPartQty" type="number" min="0.001" step="any" value="1" required></div>
+  <section class="card" id="iisPanel" hidden>
+    <div class="hd"><div><h1>Incoming inspection (IIS)</h1><span class="note">Raw material and bought-out receipts checked against the quotation, the grade standard and the customer's special requirements. QA decision by approvers / administrators.</span></div>
+      <div class="export"><button class="btn ghost sm" id="iisNewRm" type="button">New raw-material IIS</button><button class="btn ghost sm" id="iisNewBo" type="button">New bought-out IIS</button><label class="note"><input type="checkbox" id="iisWithSheets"> with IIS sheets</label><button class="btn ghost sm" id="iisExport" type="button">Export register (Excel)</button></div></div>
+    <div class="bd"><div id="iisTiles" class="tiles"></div></div>
+    <div class="hd"><div><h2>Inspection plan from a quotation</h2><span class="note">Raw material grouped by grade and thickness with kg for the lot; bought-out items with quantity. Each row creates a pre-filled IIS.</span></div></div>
+    <div class="bd">
+      <div class="fields"><div class="fld wide"><label for="iisRfq">Saved quotation (RFQ)</label><select id="iisRfq"></select></div>
+        <div class="fld wide"><label for="iisSpecial">Customer special requirements (copied to each IIS)</label><input id="iisSpecial" placeholder="e.g. UT of plates above 12 mm (TDPS) · all plates E350 with MTC 3.1 (Fuchs) · free-issue items"></div>
+        <div class="fld" style="justify-content:flex-end"><button class="btn" id="iisBuild" type="button">Build inspection plan</button></div>
+        <div class="fld" style="justify-content:flex-end"><button class="btn ghost" id="iisPlanXls" type="button" disabled>Export plan (Excel)</button></div></div>
+      <div id="iisPlan" class="mt"></div>
     </div>
-    <p class="status err" id="manualPartError" role="alert"></p>
-    <div class="export"><button class="btn" id="manualPartAdd" type="button">Add part</button><button class="btn ghost" id="manualPartCancel" type="button">Cancel</button></div>
-  </form>
-</dialog>
+    <div class="card iis-editor" id="iisEditor" hidden></div>
+    <div class="hd"><div><h2>IIS register</h2><span class="note" id="iisCount"></span></div>
+      <div class="export"><select id="iisType"><option value="">All types</option><option value="RM">Raw material</option><option value="BO">Bought-out</option></select><select id="iisDecision"></select><input id="iisSearch" placeholder="Search IIS, supplier, heat no, GRPO, RFQ"></div></div>
+    <div class="bd scroll" id="iisRegister"></div>
+    <div class="hd"><div><h2>IIS specification master</h2><span class="note" id="iisSpecNote"></span></div><button class="btn ghost sm" id="iisSpecSeed" type="button">Save defaults as master</button></div>
+    <div class="bd" id="iisSpecs"></div>
+  </section>
 
   <section class="card" id="mastersPanel" hidden>
     <div class="hd"><h1>Masters &amp; price list</h1><div class="export"><button class="btn ghost sm" id="mExport" type="button">Export masters (Excel)</button><label class="btn ghost sm" for="mImport">Import masters (Excel)<input type="file" id="mImport" accept=".xlsx" hidden></label><button class="btn ghost sm" id="mSeed" type="button">Reload rates from base-price template</button></div></div>
-    <div class="bd"><p class="note">Administrators, approvers and viewers can maintain the shared Base Price Master, raw-material list and bought-out component list. Changes are saved centrally and retained across refreshes; viewer access to quotation records remains read-only.</p><div id="mCounts" class="tiles"></div></div>
+    <div class="bd"><p class="note">Operational Base Price Master values are centrally stored and used by quotation calculations. RM/BOP and customer records remain in the existing masters database.</p><div id="mCounts" class="tiles"></div></div>
     <div class="hd"><div><h2>Base Price Master</h2><span class="note">Default parameters used by new quotations. Percentage values are displayed as percentages and stored as decimal fractions.</span></div></div>
     <div class="bd">
       <div class="export"><input id="basePriceSearch" placeholder="Search description or parameter"><select id="basePriceCategory"><option value="">All categories</option></select><span class="note" id="basePriceVersion"></span></div>
       <div class="scroll" id="basePriceEditor"></div>
-      <div class="fields mt" id="basePriceActions" hidden><div class="fld"><label for="basePriceReason">Reason for pricing change</label><input id="basePriceReason" maxlength="500" placeholder="Required for authorized changes"></div><div class="fld" style="justify-content:flex-end"><button class="btn ghost" id="basePriceCancel" type="button">Cancel changes</button><button class="btn" id="basePriceSave" type="button">Save changes</button></div></div>
+      <div class="fields mt" id="basePriceActions" hidden><div class="fld"><label for="basePriceReason">Reason for pricing change</label><input id="basePriceReason" maxlength="500" placeholder="Optional - a default reason is recorded"></div><div class="fld" style="justify-content:flex-end"><button class="btn ghost" id="basePriceCancel" type="button">Cancel changes</button><button class="btn" id="basePriceSave" type="button">Save changes</button></div></div>
       <div class="mt" id="basePriceHistory"></div>
       <div class="mt" id="workbookPricingEvidence">
         <h2>Values found in the supplied quotation workbooks</h2>
@@ -138,6 +172,8 @@
     </div>
     <div class="hd"><h2>Customer master</h2><button class="btn ghost sm" data-madd="customers" type="button">Add customer</button></div><div class="bd scroll" id="mCustomers"></div>
     <div class="hd"><h2>Raw material master (all types)</h2><button class="btn ghost sm" data-madd="rm" type="button">Add raw material</button></div><div class="bd scroll" id="mRm"></div>
+    <div class="hd"><div><h2>Last purchase price · SAP purchase register 🔒</h2><span class="note" id="lppNote"></span></div><div class="export"><input type="file" id="lppFile" accept=".xlsx" hidden><select id="lppGrp"><option value="">All</option><option value="RAW MATERIAL">Raw material</option><option value="BOUGHT-OUT">Bought-out</option></select><input id="lppSearch" placeholder="Search item, description, vendor"><button class="btn ghost sm" id="lppLoad" type="button">Load SAP register (Excel)</button></div></div>
+    <div class="bd"><p class="status" id="lppMsg"></p><div class="scroll lpp-scroll" id="lppTable"></div></div>
     <div class="hd"><h2>Bought-out parts (BOP) master</h2><button class="btn ghost sm" data-madd="bop" type="button">Add BOP item</button></div><div class="bd scroll" id="mBop"></div>
     <div class="hd"><h2>Material usage by customer</h2><button class="btn ghost sm" id="mClearHist" type="button">Clear history</button></div><div class="bd scroll" id="mUsage"></div>
   </section>
@@ -169,6 +205,20 @@
 </main>
 </div>
 
+<dialog id="manualPartDialog" class="dlg quote-dialog" aria-labelledby="manualPartTitle">
+  <form method="dialog" id="manualPartForm">
+    <h2 id="manualPartTitle">Add part manually</h2>
+    <p class="note">Enter a part number and quantity. HT/PLT-coded parts and descriptions beginning with BEND PLT, BENT PLT, PLT or PLATE are grouped as BOM; other coded parts are grouped as bought-outs.</p>
+    <div class="fields tight">
+      <div class="fld"><label for="manualPartNo">Part number *</label><input id="manualPartNo" required maxlength="120" autocomplete="off"></div>
+      <div class="fld"><label for="manualPartDrawing">Drawing number (optional)</label><input id="manualPartDrawing" maxlength="120" autocomplete="off"></div>
+      <div class="fld wide"><label for="manualPartDesc">Description</label><input id="manualPartDesc" maxlength="500" autocomplete="off"></div>
+      <div class="fld"><label for="manualPartQty">Quantity *</label><input id="manualPartQty" type="number" min="0.001" step="any" value="1" required></div>
+    </div>
+    <p class="status err" id="manualPartError" role="alert"></p>
+    <div class="export"><button class="btn" id="manualPartAdd" type="button">Add part</button><button class="btn ghost" id="manualPartCancel" type="button">Cancel</button></div>
+  </form>
+</dialog>
 <dialog id="quoteDetailsDialog" class="dlg quote-dialog">
   <form method="dialog" id="quoteDetailsForm">
     <h2>Customer and Quotation Details</h2>
@@ -237,13 +287,16 @@
 <script src="js/core.js?v=2026.12.04-12"></script>
 <script src="js/pricing.js?v=2026.12.04-12"></script>
 <script src="js/pricing-evidence.js?v=2026.12.04-13"></script>
-<script src="js/rfq-parse.js?v=2026.12.05-22"></script>
+<script src="js/rfq-parse.js?v=2026.12.07-7"></script>
 <script src="js/drawing-extract.js?v=2026.12.04-23"></script>
-<script src="js/rfq-masters.js?v=2026.12.05-13"></script>
-<script src="js/rfq.js?v=2026.12.05-45"></script>
-<script src="js/rfq-dashboard.js?v=2026.12.04-12"></script>
+<script src="js/rfq-masters.js?v=2026.12.07-5"></script>
+<script src="js/lpp.js?v=2026.12.05-2"></script>
+<script src="js/rfq.js?v=2026.12.07-7"></script>
+<script src="js/rfq-dashboard.js?v=2026.12.05-9"></script>
 <script src="js/company-config.js?v=2026.12.04-12"></script>
-<script src="js/quotation-output.js?v=2026.12.05-51"></script>
+<script src="js/quotation-output.js?v=2026.12.07-7"></script>
+<script src="js/iis.js?v=2026.12.05-1"></script>
+<script src="js/tracker.js?v=2026.12.05-8"></script>
 <script src="js/auth.js?v=2026.12.04-12"></script>
 </body>
 </html>
