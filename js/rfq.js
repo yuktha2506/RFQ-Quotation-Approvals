@@ -1,3 +1,8 @@
+/* RFQ screen + Masters screen.
+   Main drawing PDF -> BOM lines. Sub-part drawing PDFs update the SAME line (material, thickness, size, weight)
+   and sub-assembly drawings add child lines. Optional Excel BOM creates or updates lines by part number.
+   Material grade and rate are suggested from drawing data, the customer's history and the RM / BOP masters.
+   Everything runs in the browser; quotation uses the RFQ main/sub drawing workflow. */
 (function () {
   'use strict';
   var P = RFQ_PARSE, M = RFQ_MASTERS;
@@ -14,9 +19,15 @@
     S.basePriceSnapshot = { version: BASE_PRICE.version(), values: values };
     return S.basePriceSnapshot;
   }
+  // Always the live Masters & Price List value. The snapshot is kept only as a record of what was used when the RFQ was saved;
+  // it must never override a value an administrator has since changed.
   function baseVal(key) {
-    if (S.basePriceSnapshot && Object.prototype.hasOwnProperty.call(S.basePriceSnapshot.values, key)) return Number(S.basePriceSnapshot.values[key]);
     return BASE_PRICE.getValue(key);
+  }
+  // Re-derive every auto-suggested rate / grade from the current master. Manually entered values are kept.
+  function applyLiveRates() {
+    S.lines.forEach(function (l) { if (l.gradeSrc === 'suggested') l.gradeSrc = ''; if (l.rateSrc === 'suggested') l.rateSrc = ''; });
+    suggestAll();
   }
   M.setBasePriceProvider(baseVal);
   var toastTimer;
@@ -27,10 +38,12 @@
   /* ---------------- tabs ---------------- */
   function showTab(id) {
     $$('.tab').forEach(function (b) { b.setAttribute('aria-selected', String(b.dataset.tab === id)); });
-    ['rfqDashboard', 'rfqWorkflow', 'mastersPanel', 'usersPanel'].forEach(function (s) { var el = document.getElementById(s); if (el) el.hidden = s !== id; });
-    if (id === 'mastersPanel') renderMasters();
+    ['rfqDashboard', 'trackerPanel', 'rfqWorkflow', 'iisPanel', 'mastersPanel', 'usersPanel'].forEach(function (s) { var el = document.getElementById(s); if (el) el.hidden = s !== id; });
+    if (id === 'mastersPanel') { renderMasters(); if (window.RFQ_LPP) RFQ_LPP.render(); }
     if (id === 'rfqDashboard' && window.RFQ_DASH) RFQ_DASH.render();
     if (id === 'usersPanel' && window.RFQ_UI) RFQ_UI.renderUsers();
+    if (id === 'iisPanel' && window.RFQ_IIS) RFQ_IIS.render();
+    if (id === 'trackerPanel' && window.RFQ_TRACKER) RFQ_TRACKER.render();
     if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id);
   }
   $$('.tab').forEach(function (b) { b.addEventListener('click', function () { showTab(b.dataset.tab); }); });
@@ -79,17 +92,32 @@
       S.main.operationReview = data;
     }
   }
+  // Some drawing BOMs read as one cell: "45 2215-0014 M12-1.75 PLAIN HEX NUT" in the part-number column and nothing in
+  // description. Drop the repeated item number, then split the part code from the description text.
+  function splitPartCell(r) {
+    var part = String(r.partNo || '').replace(/\s+/g, ' ').trim();
+    if (String(r.desc || '').trim() || !part || r.sno == null || r.sno === '') return r;
+    var m = part.match(new RegExp('^' + String(r.sno).replace(/[^0-9A-Za-z]/g, '') + '\\s+(.+)$'));
+    if (!m) return r;
+    var rest = m[1], c = rest.match(/^([A-Za-z0-9][A-Za-z0-9\-\/.]*[0-9][A-Za-z0-9\-\/.]*)\s+(\S.*)$/);
+    return Object.assign({}, r, c ? { partNo: c[1], desc: c[2] } : { partNo: '', desc: rest });
+  }
   function fromRow(r, extra) {
+    r = splitPartCell(r);
     var opts = Object.assign({ sno: r.sno == null ? '' : r.sno, partNo: r.partNo || '', desc: r.desc || '', qty: num(r.qty) || 1, type: r.type || 'OTHER', drawingGrade: r.grade || '', thk: r.thk || null, l: r.l || null, b: r.b || null, tubeLg: r.tubeLg || null, bomWt: r.bomWt == null ? null : num(r.bomWt), page: r.page || null, size: r.size || '', remarks: r.remarks || '' }, extra || {});
     var line = newLine(opts);
     if (opts.src === 'main' || opts.src === 'sub-bom') {
       line.pdfType = r.type || '';
       line.pdfDescription = r.desc || '';
+      line.rowMaterial = String(r.material || '').trim();
       line.pdfDrawingNo = opts.drawingNo || '';
       // Many drawings specify material once in the title block, not on each BOM row.
       // Carry that drawing-level grade onto extracted parts when a row has no grade.
       line.pdfGrade = r.grade || opts.drawingGrade || '';
-      if (line.pdfGrade) line.drawingGrade = line.pdfGrade;
+      // A bought-out part (nut, bolt, spring, pipe ...) has its own specification, never the drawing's plate material:
+      // keep only the grade read from its own row.
+      if (matchesBoughtOutKeyword(line)) line.pdfGrade = r.grade || '';
+      if (line.pdfGrade) line.drawingGrade = line.pdfGrade; else if (matchesBoughtOutKeyword(line)) line.drawingGrade = '';
     }
     return line;
   }
@@ -106,7 +134,7 @@
   var customer = function () { return $('#rfqCustomer').value.trim(); };
 
   /* ---------------- applying a child drawing to its BOM line ---------------- */
-  var SNAP = ['grade', 'gradeSrc', 'drawingGrade', 'pdfType', 'pdfGrade', 'pdfDescription', 'pdfDrawingNo', 'wt', 'wtSrc', 'thk', 'l', 'b', 'type', 'desc', 'updated', 'subDrg', 'cutLengthMm', 'bendLengthMm', 'weldLengthMm', 'machiningLengthMm', 'operationSources', 'operationWarnings', 'operationCandidates', 'operationFindings'];
+  var SNAP = ['grade', 'gradeSrc', 'drawingGrade', 'rowMaterial', 'pdfType', 'pdfGrade', 'pdfDescription', 'pdfDrawingNo', 'wt', 'wtSrc', 'thk', 'l', 'b', 'type', 'desc', 'updated', 'subDrg', 'cutLengthMm', 'bendLengthMm', 'weldLengthMm', 'machiningLengthMm', 'operationSources', 'operationWarnings', 'operationCandidates', 'operationFindings'];
   function applyDetail(line, d, srcName, tag) {
     line.snap = line.snap || {};
     if (!line.snap[tag]) { var s = {}; SNAP.forEach(function (k) { s[k] = Array.isArray(line[k]) ? line[k].slice() : line[k]; }); line.snap[tag] = s; }
@@ -124,7 +152,7 @@
     if (!line.desc && d.title) { line.desc = d.title; upd.add('desc'); }
     if (d.children && d.children.length) {
       removeLines(S.lines.filter(function (c) { return c.parentId === line.id && c.fromTag === tag; }));
-      var kids = d.children.map(function (r) { return fromRow(r, { parentId: line.id, level: line.level + 1, src: 'sub-bom', fromTag: tag, subOf: srcName, drawingNo: d.drgNo || srcName, drawingGrade: r.grade || (isBomPart(r) ? d.material || '' : '') }); });
+      var kids = d.children.map(function (r) { return fromRow(r, { parentId: line.id, level: line.level + 1, src: 'sub-bom', fromTag: tag, subOf: srcName, drawingNo: d.drgNo || srcName, drawingGrade: r.grade || (isBomPart(r) && !matchesBoughtOutKeyword({ desc: d.material || '' }) ? d.material || '' : '') }); });
       insertAfterBranch(line, kids);
       if (!line.kindLocked) line.kind = 'ASSY';
     }
@@ -194,6 +222,8 @@
       if (S.main && S.main.viewUrl) URL.revokeObjectURL(S.main.viewUrl);
       S.main = { file: file, name: file.name, parsed: parsed, pages: pages.length || 1, format: parsed.format || 'PDF' }; S.restored = null;
       var mainMaterialGrade = parsed.meta && parsed.meta.material || '';
+      // A drawing-level material that names a bought-out item (for example "HEAD NUT GR 8.8") is not a plate grade; do not copy it onto BOM parts.
+      if (mainMaterialGrade && matchesBoughtOutKeyword({ desc: mainMaterialGrade })) mainMaterialGrade = '';
       S.lines = (parsed.rows || []).map(function (r) { return fromRow(r, { src: 'main', drawingNo: parsed.meta && parsed.meta.drgNo || file.name, drawingGrade: r.grade || (isBomPart(r) ? mainMaterialGrade : '') }); });
       if (isPdf) {
         if (S.lines.length === 1) applyOperationMeasurements(S.lines[0], parsed.operations);
@@ -392,13 +422,35 @@
     var d = String(text || '').trim().replace(/^(?:(?:SNO|ITEM|NO)\s*)?\d+\s*[.)\-:]?\s*/i, '').replace(/^[#*•\-]+\s*/, '');
     return /^(?:(?:BEND(?:ING)?|BENT|ROLL(?:ED|ING)?)\s*[-:]?\s*)?(?:PLT|PLATE)(?![A-Z])/i.test(d);
   }
+  // Bought-out = the description contains one of these keywords. Everything else is a BOM (manufactured) item.
+  var BOUGHT_OUT_PATTERNS = [
+    /(?:^|[^A-Z])SPRINGS?(?![A-Z])/,                          // SPRING, SPRING LOCATOR, SPRING WASHER
+    /(?:^|[^A-Z])[A-Z]{0,12}NUT(?:S|TED)?(?![A-Z])/,          // NUT, NUTS, HEXNUT, LOCKNUT, JAMNUT, M10NUT
+    /(?:^|[^A-Z])[A-Z]{0,12}BOLT(?:S|ED)?(?![A-Z])/,          // BOLT, BOLTS, HEXBOLT, UBOLT, EYEBOLT
+    /(?:^|[^A-Z])PIPES?(?![A-Z])/,                            // PIPE, PIPES, PIPE CLAMP
+    /(?:^|[^A-Z])RODS?(?![A-Z])/,                             // ROD, RODS, TIE ROD
+    /(?:^|[^A-Z])HOSES?(?![A-Z])/,                            // HOSE, HOSES
+    /(?:^|[^A-Z])RUBBER/,                                     // RUBBER, RUBBERISED
+    /(?:^|[^A-Z])STRAINERS?(?![A-Z])/,                        // STRAINER
+    /(?:^|[^A-Z])FILLER ?BREATHERS?(?![A-Z])/,                // FILLER BREATHER
+    /(?:^|[^A-Z])THREAD(?:ED)? ?BUSH(?:ES|ING|INGS)?(?![A-Z])/ // THREADED BUSH
+  ];
+  function boughtOutText(line) {
+    if (!line) return '';
+    // Only the row's own text. Never the material / grade column: a drawing-level material such as "HEAD NUT GR 8.8" is copied onto every part and would turn all of them into bought-outs.
+    // rowMaterial is the row's OWN material cell (e.g. "HEAD NUT GR 8.8"), kept apart from the drawing-level grade that is copied onto every part.
+    var parts = [line.partNo, line.desc, line.pdfDescription, line.subDrg && line.subDrg.title, line.name, line.description, line.rowMaterial];
+    return parts.filter(function (x) { return x != null && x !== ''; }).map(function (x) { return String(x).toUpperCase().replace(/[^A-Z0-9]+/g, ' '); }).join(' | ');
+  }
+  function matchesBoughtOutKeyword(line) { var t = boughtOutText(line); return !!t && BOUGHT_OUT_PATTERNS.some(function (re) { return re.test(t); }); }
+  function isBoughtOutPart(line) { return matchesBoughtOutKeyword(line); }
   function isBomPart(line) {
-    var code = String(line && line.partNo || '').trim();
-    return /^(?:HT|PLT)/i.test(code) || startsBomPlateDescription(line && line.desc) || startsBomPlateDescription(line && line.pdfDescription);
+    if (!line || !boughtOutText(line).replace(/[ |]/g, '')) return false;
+    return !isBoughtOutPart(line);
   }
   function applyPartCodeKind(line) {
     var code = String(line.partNo || '').trim();
-    if (childrenOf(line.id).length || (!code && !isBomPart(line))) return;
+    if (line.kindSrc === 'user' || childrenOf(line.id).length || (!code && !isBomPart(line))) return;
     if (isBomPart(line)) {
       // HT-coded parts and plate descriptions are manufactured BOM items. Keep an available
       // material type; otherwise infer plate from dimensions or retain as OTHER.
@@ -409,7 +461,7 @@
         line.kind = RM_KINDS.indexOf(type) >= 0 ? type : (line.thk && line.l && line.b ? 'PLATE' : 'OTHER');
       }
     } else {
-      // Every other coded leaf item is purchased and must use BOP pricing.
+      // Description matches a bought-out keyword (nut, bolt, pipe, ...): purchased and priced as BOP.
       line.kind = 'BOP';
     }
     line.kindLocked = true;
@@ -434,12 +486,21 @@
     } else if (line.gradeSrc === 'sub') line.gradeWhy = 'from sub drawing'; else if (line.gradeSrc === 'excel') line.gradeWhy = 'from Excel';
     var rr = M.recommendRate(cust, line);
     line.rateHist = rr.history ? 'last quoted Rs ' + fmt(rr.history.rate) + ' on ' + rr.history.date + (rr.history.customer ? ' (' + rr.history.customer + ')' : '') : '';
+    line.lpp = window.RFQ_LPP ? RFQ_LPP.match(line) : null;
     if (line.rateSrc !== 'user' && line.rateSrc !== 'excel') {
       var hasKids = childrenOf(line.id).length > 0;
+      if (line.lpp && useLpp() && !(line.kind === 'ASSY' && hasKids)) {
+        var veh = RM_KINDS.indexOf(line.kind) >= 0 ? vehicleRate() : 0;
+        line.rate = Math.round((line.lpp.price + veh) * 100) / 100; line.rateSrc = 'suggested';
+        line.rateWhy = 'last purchase Rs ' + fmt(line.lpp.price) + (veh ? ' + vehicle ' + fmt(veh) : '') + ' (' + line.lpp.how + ')' + (line.lpp.old ? ' · older than 6 months, check' : '') + (rr.rate != null ? ' · master Rs ' + fmt(rr.rate) : '');
+        return;
+      }
       if (line.kind === 'ASSY' && hasKids) { line.rate = null; line.rateSrc = ''; line.rateWhy = 'sum of child parts'; }
       else { line.rate = rr.rate; line.rateSrc = rr.rate != null ? 'suggested' : ''; line.rateWhy = rr.rate != null ? rr.source + (rr.why ? ' · ' + rr.why : '') + (rr.weak ? ' · weak match, check' : '') : (line.kind === 'BOP' ? 'not in BOP master: enter rate' : line.kind === 'ASSY' ? 'upload sub-assembly drawing or enter price/pc' : 'no RM master match: enter rate'); }
     }
   }
+  function useLpp() { try { return localStorage.getItem('rfq.useLpp') !== '0'; } catch (e) { return true; } }
+  function vehicleRate() { var v = {}; (M.data().rm || []).forEach(function (r) { var n = num(r.vehicle); if (n != null) v[n] = (v[n] || 0) + 1; }); var k = Object.keys(v).sort(function (a, b) { return v[b] - v[a]; })[0]; return k != null ? +k : 1.5; }
   function suggestAll() {
     for (var i = S.lines.length - 1; i >= 0; i--) suggest(S.lines[i]);
     // If several like BOM items have the same full customer grade suggestion,
@@ -564,7 +625,7 @@
         if (f === 'grade') { l.gradeSrc = v ? 'user' : ''; l.gradeWhy = v ? 'entered' : ''; if (l.rateSrc === 'suggested') l.rateSrc = ''; }
         if (f === 'rate') { l.rateSrc = v == null ? '' : 'user'; l.rateWhy = v == null ? '' : 'entered'; }
         if (f === 'wt') l.wtSrc = v == null ? '' : 'user';
-        if (f === 'kind') { l.kindLocked = true; if (RM_KINDS.indexOf(v) >= 0 && v !== 'OTHER') l.type = v === 'BAR' ? 'SECTION' : v; if (l.rateSrc === 'suggested') l.rateSrc = ''; if (l.gradeSrc === 'suggested') l.gradeSrc = ''; }
+        if (f === 'kind') { l.kindLocked = true; l.kindSrc = 'user'; if (RM_KINDS.indexOf(v) >= 0 && v !== 'OTHER') l.type = v === 'BAR' ? 'SECTION' : v; if (l.rateSrc === 'suggested') l.rateSrc = ''; if (l.gradeSrc === 'suggested') l.gradeSrc = ''; }
         if (f === 'desc' && !l.kindLocked) { var tl = P.toLine({ partNo: l.partNo, desc: v, qty: 1 }); l.type = tl.type; ['thk', 'l', 'b', 'tubeLg'].forEach(function (k) { if (l[k] == null && tl[k]) l[k] = tl[k]; }); if (l.rateSrc === 'suggested') l.rateSrc = ''; }
         if (f === 'thk' && l.rateSrc === 'suggested') l.rateSrc = '';
         suggest(l); var p = l.parentId && byId(l.parentId); if (p) suggest(p);
@@ -576,7 +637,8 @@
   }
 
   /* ---------------- quotation output ---------------- */
-  function rfqMeta() { var m = S.main && S.main.parsed.meta || S.restored || {}; return { customer: customer(), rfqNo: $('#rfqNo').value.trim(), date: $('#rfqDate').value, drgNo: m.drgNo || '', title: m.title || '', rev: m.rev || '', mainFile: S.main ? S.main.name : (S.restored && S.restored.mainFile) || '' }; }
+  function cleanRev(v) { var t = String(v == null ? '' : v).trim().replace(/^REV\.?\s*/i, ''); return /^[A-Z0-9]{1,4}$/i.test(t) ? t.toUpperCase() : ''; }
+  function rfqMeta() { var m = S.main && S.main.parsed.meta || S.restored || {}; return { customer: customer(), rfqNo: $('#rfqNo').value.trim(), date: $('#rfqDate').value, drgNo: (S.bomL1 && S.bomL1.part) || m.drgNo || '', title: (S.bomL1 && S.bomL1.desc) || m.title || '', rev: cleanRev(m.rev), mainFile: S.main ? S.main.name : (S.restored && S.restored.mainFile) || '' }; }
   var HEAD = ['Level', 'Item', 'Part no', 'Description', 'Kind', 'Material', 'Material source', 'THK', 'L / A', 'B', 'Length', 'Qty / assy', 'Qty / set', 'Wt / pc (kg)', 'RM wt / pc (kg)', 'Rate', 'Rate source', 'Cost / pc', 'Amount / set', 'Priced in total', 'Drawing reference', 'Operation lengths (mm)'];
   function operationLengthSummary(l) { return OP_LENGTHS.filter(function (f) { return Number(l[f[0]]) > 0; }).map(function (f) { return f[1].replace(' mm','') + ': ' + Number(l[f[0]]).toLocaleString('en-IN') + (l.operationSources && l.operationSources[f[0]] ? ' [' + l.operationSources[f[0]] + ']' : ''); }).join(' · '); }
   function exportRows(C) {
@@ -642,15 +704,20 @@
     var name = customer();
     if (!name) { toast('Enter the customer name first.'); $('#rfqCustomer').focus(); return; }
     if (!S.lines.length) return;
+    var meta0 = rfqMeta(), curNo = $('#rfqNo').value.trim(), nm = M.norm(name), dk = M.norm(meta0.drgNo || meta0.mainFile || '');
+    var dups = dk ? M.data().rfqs.filter(function (r) { return r.rfqNo !== curNo && M.norm(r.customer) === nm && M.norm(r.mainDrg || '') === dk && cleanRev(r.rev) === cleanRev(meta0.rev); }) : [];
+    if (dups.length && !confirm('Possible duplicate: ' + dups.length + ' saved RFQ(s) already exist for ' + name + ' · drawing ' + (meta0.drgNo || meta0.mainFile) + (meta0.rev ? ' rev ' + meta0.rev : '') + ' (' + dups.slice(0, 4).map(function (r) { return r.rfqNo + ' Rs ' + Math.round(r.price || 0); }).join(', ') + (dups.length > 4 ? ' …' : '') + ').\n\nOpen the existing one from the dashboard to revise it, or press OK to save a new RFQ anyway.')) return;
+    var wtFlags = S.lines.filter(function (l) { if (l.kind !== 'PLATE') return false; var bw = num(l.bomWt), L = num(l.l), B = num(l.b), T = num(l.thk); if (!bw || !L || !B || !T) return false; var calc = L * B * T * 7.85e-6; return Math.abs(bw - calc) / calc > 0.10; });
     var c = M.addCustomer(name); $('#rfqCustomer').value = c.name;
     var C = compute(), meta = rfqMeta(), t = C.totals, grades = {}, kinds = {};
     S.lines.forEach(function (l) { var r = C.rows[l.id]; if (!r.leaf) return; kinds[l.kind] = (kinds[l.kind] || 0) + 1; if (l.kind !== 'BOP' && l.kind !== 'ASSY' && r.wt != null) { var g = M.realGrade(l.grade) ? l.grade : 'Not set'; grades[g] = (grades[g] || 0) + r.wt * r.ext; } });
     var snapLines = S.lines.map(function (l) { var o = Object.assign({}, l); delete o.snap; return o; });
-    var rec = M.learn({ customer: c.name, rfqNo: meta.rfqNo, mainDrg: meta.drgNo, total: t.price, record: { status: draft ? 'In costing' : 'Quoted', date: meta.date, dueDate: $('#rfqDue').value, owner: $('#rfqOwner').value.trim(), title: meta.title, rev: meta.rev, mainFile: meta.mainFile, lot: t.lot, weight: t.wt, rm: t.rm, bop: t.bop + t.other, conv: t.conv, markup: t.markup, markupPct: t.markupPct, price: t.price, lotTotal: t.lotTotal, missing: t.missing, grades: grades, kinds: kinds, subDrawings: S.subs.filter(function (x) { return x.status === 'matched'; }).length, snapshot: { lines: snapLines, conv: num($('#rfqConv').value) || 0, meta: meta, basePrice: S.basePriceSnapshot || captureBasePrice(), quotationDetails: S.quoteDetails } },
+    var rec = M.learn({ customer: c.name, rfqNo: meta.rfqNo, mainDrg: meta.drgNo, total: t.price, record: { status: draft ? 'In costing' : 'Quoted', date: meta.date, dueDate: $('#rfqDue').value, owner: $('#rfqOwner').value.trim(), title: meta.title, rev: meta.rev, mainFile: meta.mainFile, lot: t.lot, weight: t.wt, rm: t.rm, bop: t.bop + t.other, conv: t.conv, markup: t.markup, markupPct: t.markupPct, price: t.price, lotTotal: t.lotTotal, missing: t.missing, quoteAmend: (S.quoteDetails && S.quoteDetails.amend) || '', grades: grades, kinds: kinds, subDrawings: S.subs.filter(function (x) { return x.status === 'matched'; }).length, snapshot: { lines: snapLines, conv: num($('#rfqConv').value) || 0, meta: meta, basePrice: S.basePriceSnapshot || captureBasePrice(), quotationDetails: S.quoteDetails } },
       lines: S.lines.filter(function (l) { return C.rows[l.id].leaf; }).map(function (l) { return { kind: l.kind, grade: l.grade, partNo: l.partNo, desc: l.desc, thk: l.thk, rate: l.rate, unitCost: C.rows[l.id].unit }; }) });
     $('#rfqNo').value = rec.rfqNo;
     fillCustomerList(); customerHint();
-    toast('Saved ' + rec.rfqNo + ' to the RFQ register (' + rec.status + ') and ' + c.name + '\u2019s material and price history.');
+    toast('Saved ' + rec.rfqNo + ' to the RFQ register (' + rec.status + ') and ' + c.name + '\u2019s material and price history.' + (wtFlags.length ? ' Check: ' + wtFlags.length + ' plate(s) where the BOM weight differs from L x B x T by more than 10% (' + wtFlags.slice(0, 5).map(function (l) { return l.partNo || l.desc; }).join(', ') + ').' : ''));
+    if (wtFlags.length) $('#rfqStatus').textContent = 'Weight check: ' + wtFlags.map(function (l) { var calc = num(l.l) * num(l.b) * num(l.thk) * 7.85e-6; return (l.partNo || l.desc) + ' BOM ' + num(l.bomWt) + ' kg vs ' + calc.toFixed(2) + ' kg'; }).join(' · ') + '. Confirm the BOM weights or the plate sizes.';
     document.dispatchEvent(new CustomEvent('rfq-saved'));
     return rec;
   }
@@ -659,6 +726,7 @@
     if (S.lines.length && !confirm('Open ' + rec.rfqNo + '? The lines on the RFQ screen will be replaced.')) return;
     S.main = null; S.subs = []; S.xl = null; S.xlChild = null; S.restored = snap.meta || {}; S.basePriceSnapshot = snap.basePrice || null; S.quoteDetails = snap.quotationDetails || null;
     S.lines = snap.lines.map(function (l) { return Object.assign({}, l); });
+    S.basePriceSnapshot = null; applyLiveRates();
     $('#rfqCustomer').value = rec.customer; $('#rfqNo').value = rec.rfqNo; $('#rfqDate').value = rec.date || ''; $('#rfqDue').value = rec.dueDate || ''; $('#rfqOwner').value = rec.owner || ''; $('#rfqLot').value = rec.lot || 1; $('#rfqConv').value = snap.conv || 0;
     $('#rfqMainInfo').innerHTML = '<b>' + esc(S.restored.drgNo || rec.mainDrg || rec.rfqNo) + '</b>' + (S.restored.rev ? ' · Rev ' + esc(S.restored.rev) : '') + (S.restored.title ? ' · ' + esc(S.restored.title) : '') + '<br>Opened from the RFQ register (saved ' + esc(rec.savedDate || '') + '). Upload the drawings again only if they changed.';
     renderSubs(); customerHint(); suggestAll(); render(); showTab('rfqWorkflow');
@@ -675,15 +743,9 @@
     $(el).innerHTML = list.length ? '<table><thead><tr>' + cols.map(function (c) { return '<th' + (c[3] === 'n' ? ' class="n"' : '') + '>' + esc(c[1]) + '</th>'; }).join('') + '<th></th></tr></thead><tbody>' + list.map(function (r, i) {
       return '<tr>' + cols.map(function (c) { var v = r[c[0]] == null ? '' : r[c[0]]; if (Array.isArray(c[3])) return '<td><select class="in" data-mt="' + table + '" data-rid="' + r.id + '" data-k="' + c[0] + '">' + c[3].map(function (o) { return '<option' + (o === v ? ' selected' : '') + '>' + o + '</option>'; }).join('') + '</select></td>'; return '<td><input class="in' + (c[3] === 'n' ? ' num' : '') + '" style="min-width:' + c[2] * 9 + 'px" data-mt="' + table + '" data-rid="' + r.id + '" data-k="' + c[0] + '" value="' + esc(v) + '"' + (c[0] === 'defaultGrade' || c[0] === 'grade' ? ' list="rfqGrades"' : '') + '>' + (c[0] === 'name' && r.source ? '' : '') + '</td>'; }).join('') + '<td><button class="x" data-mdel="' + table + '" data-rid="' + r.id + '" aria-label="Delete">×</button>' + (r.updatedBy ? '<small>' + esc(String(r.updatedBy).replace(/^.*\\/, '')) + '</small>' : '') + '</td></tr>';
     }).join('') + '</tbody></table>' : '<div class="empty">No records yet.</div>';
-    if (table === 'customers' && M.me() && M.me().role === 'viewer') {
-      $(el).querySelectorAll('input,select').forEach(function (x) { x.disabled = true; });
-      $(el).querySelectorAll('[data-mdel]').forEach(function (x) { x.remove(); });
-    }
   }
   function renderMasters() {
     var d = M.data();
-    var customerAdd = document.querySelector('[data-madd="customers"]');
-    if (customerAdd) customerAdd.hidden = !!(M.me() && M.me().role === 'viewer');
     $('#mCounts').innerHTML = [['Customers', d.customers.length], ['Raw materials', d.rm.length], ['BOP items', d.bop.length], ['Material usage records', d.usage.length], ['Price history records', d.prices.length], ['RFQs saved', d.rfqs.length]].map(function (x) { return '<div class="tile"><div class="k">' + x[0] + '</div><div class="v">' + x[1] + '</div></div>'; }).join('');
     mTable('customers', '#mCustomers'); mTable('rm', '#mRm'); mTable('bop', '#mBop');
     var agg = {}; d.usage.forEach(function (u) { var k = u.customer + '|' + u.kind + '|' + u.grade; if (!agg[k]) agg[k] = { customer: u.customer, kind: u.kind, grade: u.grade, n: 0, last: '' }; agg[k].n++; if (String(u.date) > agg[k].last) agg[k].last = String(u.date); });
@@ -693,7 +755,7 @@
     $$('#mastersPanel [data-mdel]').forEach(function (b) { b.onclick = function () { var list = M.data()[b.dataset.mdel], idx = list.findIndex(function (x) { return x.id === b.dataset.rid; }), r = list[idx]; if (!r || !confirm('Delete ' + (r.name || r.code || r.desc || 'this record') + '?')) return; list.splice(idx, 1); M.save(); fillCustomerList(); renderMasters(); refreshRfq(); }; });
     renderBasePrice();
   }
-  function basePriceCanEdit() { var u = M.me(); return !!u && (['admin', 'approver', 'viewer'].indexOf(u.role) >= 0 || !!(u.permissions && u.permissions.base_price_master_edit)); }
+  function basePriceCanEdit() { var u = M.me(); return !!u && (u.role === 'admin' || !!(u.permissions && u.permissions.base_price_master_edit)); }
   var bpDraft = {};
   function bpDisplay(r) { return r.unit === '%' ? (Number(r.rate) * 100).toLocaleString('en-IN', { maximumFractionDigits: 6 }) + '%' : Number(r.rate).toLocaleString('en-IN', { maximumFractionDigits: 8 }); }
   function renderBasePrice() {
@@ -725,6 +787,19 @@
         bpDraft[key] = el.value;
         $$('#basePriceEditor .bp-rate').forEach(function (x) { if (x.dataset.bpKey === key && x !== el) x.value = el.value; });
       };
+      // Save to the server as soon as the value is committed (Tab / Enter / click away), so a refresh can never bring the old value back.
+      el.onchange = async function () {
+        var r = BASE_PRICE.rows.find(function (x) { return x.parameterName === key; });
+        try {
+          if (!r) return;
+          var display = Number(el.value);
+          if (el.value === '' || !Number.isFinite(display) || display < 0) throw Error('Enter a valid non-negative number for ' + key + '.');
+          var raw = r.unit === '%' ? Number((display / 100).toFixed(8)) : display;
+          if (raw === Number(r.rate)) { delete bpDraft[key]; return; }
+          await BASE_PRICE.update([{ parameterName: key, rate: raw }], ($('#basePriceReason').value || '').trim() || 'Updated in Masters & Price List');
+          delete bpDraft[key]; toast(key + ' saved. New quotations use this value.'); renderBasePrice(); refreshRfq();
+        } catch (e) { delete bpDraft[key]; toast(e.message); renderBasePrice(); }
+      };
     });
     $$('#basePriceEditor [data-bp-history]').forEach(function (b) { b.onclick = async function () {
       try {
@@ -746,13 +821,19 @@
         if (raw !== Number(r.rate)) updates.push({ parameterName: r.parameterName, rate: raw });
       });
       if (!updates.length) { toast('No Base Price changes to save.'); return; }
-      if (reason.length < 3) throw Error('Enter a reason for the pricing change (at least 3 characters).');
+      if (reason.length < 3) reason = 'Updated in Masters & Price List';
       await BASE_PRICE.update(updates, reason); bpDraft = {}; $('#basePriceReason').value = '';
       toast('Base Price Master saved. New quotations will use these values.'); renderBasePrice(); refreshRfq();
     } catch (e) { toast(e.message); }
   };
-  document.addEventListener('base-price-loaded', function () { if (!$('#mastersPanel').hidden) renderMasters(); });
-  function refreshRfq() { if (S.lines.length) { suggestAll(); render(); } customerHint(); }
+  // The RM / BOP master rows that came from the Base Price Master always show its current values (also after a page refresh).
+  document.addEventListener('base-price-loaded', function () { try { if (db0Ready()) M.syncFromBasePrice(BASE_PRICE); } catch (e) { /* ignore */ } if (!$('#mastersPanel').hidden) renderMasters(); });
+  function db0Ready() { return !!(M.data() && M.data().rm); }
+  function refreshRfq() { if (S.lines.length) { applyLiveRates(); render(); } customerHint(); }
+  // Whenever the master is (re)loaded from the server (page refresh, save, export) rates on screen follow it.
+  document.addEventListener('base-price-loaded', function () { if (S.lines.length) { applyLiveRates(); render(); } });
+  document.addEventListener('lpp-changed', refreshRfq);
+  (function () { var cb = document.getElementById('rfqUseLpp'); if (!cb) return; cb.checked = useLpp(); cb.onchange = function () { try { localStorage.setItem('rfq.useLpp', cb.checked ? '1' : '0'); } catch (e) { /* ignore */ } refreshRfq(); }; })();
   $$('[data-madd]').forEach(function (b) { b.onclick = function () { var t = b.dataset.madd, rec = t === 'customers' ? { id: M.uid(), name: 'NEW CUSTOMER', currency: 'INR', created: M.today() } : t === 'rm' ? { id: M.uid(), code: 'RM-' + (M.data().rm.length + 1), category: 'PLATE', rate: null, vehicle: 0, unit: 'Rs/kg', date: M.today() } : { id: M.uid(), code: 'BOP-' + (M.data().bop.length + 1), unit: 'pc', rate: null, date: M.today() }; M.data()[t].push(rec); M.save(); renderMasters(); }; });
   $('#mExport').onclick = async function () { download(new Blob([await M.exportXlsx(ExcelJS)], { type: XLSX_MIME }), 'rfq-masters-' + M.today() + '.xlsx'); };
   $('#mImport').onchange = async function (e) { var f = e.target.files[0]; e.target.value = ''; if (!f) return; try { var n = await M.importXlsx(ExcelJS, await f.arrayBuffer()); toast('Imported: ' + Object.keys(n).map(function (k) { return k + ' ' + n[k]; }).join(', ')); fillCustomerList(); renderMasters(); refreshRfq(); } catch (err) { toast('Import failed: ' + err.message); } };
@@ -775,7 +856,7 @@
   $('#rfqCustomer').addEventListener('change', function () { var c = M.findCustomer(customer()); if (c) $('#rfqCustomer').value = c.name; customerHint(); refreshRfq(); });
   $('#rfqSearch').oninput = render; $('#rfqKindFilter').onchange = render;
   $('#rfqConv').oninput = render; $('#rfqLot').oninput = render;
-  $('#rfqRecalc').onclick = function () { captureBasePrice(); S.lines.forEach(function (l) { if (l.gradeSrc === 'suggested') l.gradeSrc = ''; if (l.rateSrc === 'suggested') l.rateSrc = ''; }); suggestAll(); render(); toast('Latest Base Price Master rates applied. Manually entered values are kept.'); };
+  $('#rfqRecalc').onclick = function () { captureBasePrice(); applyLiveRates(); render(); toast('Latest Base Price Master rates applied. Manually entered values are kept.'); };
   $('#rfqAddLine').onclick = function () {
     $('#manualPartNo').value = ''; $('#manualPartDrawing').value = ''; $('#manualPartDesc').value = ''; $('#manualPartQty').value = '1'; $('#manualPartError').textContent = '';
     $('#manualPartDialog').showModal(); $('#manualPartNo').focus();
@@ -899,6 +980,8 @@
   $('#qpRegenerate').onclick = function () { showQuotePreview(); };
   $('#qpDownload').onclick = async function () {
     try {
+      // Fetch the latest Masters & Price List from the server so the workbook uses any value changed since the page was opened.
+      await BASE_PRICE.reload(); captureBasePrice(); applyLiveRates(); render();
       var blob = await RFQ_QUOTE_OUTPUT.build({ state:S, details:Object.assign({}, S.quoteDetails, { generatedBy:(M.me()||{}).name||'' }), customerQty:Math.max(1, Number($('#rfqLot').value) || 1), ca:BASE_PRICE.getValue('R_CA') });
       var d = S.quoteDetails || {}, safe = String((d.customerName || 'Customer') + '_' + (d.number || 'Quotation')).replace(/[^A-Za-z0-9._-]+/g,'_').replace(/^_+|_+$/g,'');
       download(blob, 'Quotation_' + safe + '.xlsx'); $('#quotePreviewDialog').close();
@@ -940,7 +1023,7 @@
     syncBadge(st);
     if (st && st.shared && !$('#rfqOwner').value) $('#rfqOwner').value = st.user;
     customerHint();
-    return BASE_PRICE.ready.then(function () { if (!S.basePriceSnapshot) captureBasePrice(); if (M.seedFromTemplate(BASE_PRICE)) fillCustomerList(); render(); });
+    return BASE_PRICE.ready.then(function () { if (!S.basePriceSnapshot) captureBasePrice(); if (M.seedFromTemplate(BASE_PRICE)) fillCustomerList(); M.syncFromBasePrice(BASE_PRICE); if (!$('#mastersPanel').hidden) renderMasters(); render(); });
   }).catch(function (err) { render(); if (BASE_PRICE.rows.length !== 38) { $('#rfqStatus').textContent = 'Base Price Master could not be loaded: ' + err.message; $('#rfqExport').disabled = true; } });
   var start = (location.hash || '').slice(1);
   function reset() {
@@ -952,5 +1035,5 @@
     customerHint(); renderSubs(); render(); showTab('rfqWorkflow');
   }
   window.RFQ_APP = { state: S, render: render, compute: compute, restore: restore, reset: reset, showTab: showTab, save: saveHistory, toast: toast, meta: rfqMeta };
-  showTab(['rfqDashboard', 'rfqWorkflow', 'mastersPanel', 'usersPanel'].indexOf(start) >= 0 ? start : 'rfqDashboard');
+  showTab(['rfqDashboard', 'trackerPanel', 'rfqWorkflow', 'iisPanel', 'mastersPanel', 'usersPanel'].indexOf(start) >= 0 ? start : 'rfqDashboard');
 })();
