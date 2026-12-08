@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RFQ &amp; Quotation Approvals · Micro Tech CNC Group</title>
 <link rel="icon" href="css/logo.png">
-<link rel="stylesheet" href="css/app.css?v=2026.12.05-16">
+<link rel="stylesheet" href="css/app.css?v=2026.12.07-1">
 <script src="js/theme.js?v=2026.12.04-2"></script>
 </head>
 <body>
@@ -108,9 +108,12 @@
         <div class="fld"><label for="rfqOwner">Estimator</label><input id="rfqOwner" placeholder="Name"></div>
       </div>
     </div>
+    <div class="bd rfq-zip">
+      <label class="drop bulk-drop zip-drop" id="rfqZipDrop" for="rfqZipFile"><div><div class="big">Upload all drawings as one ZIP</div><div class="sub">Master drawing and child drawings together. Name each PDF with its part number (e.g. HT45-BEAK-BPLT-1.pdf). The master is found from its BOM; each child drawing updates its own BOM line.</div></div><span class="btn">Choose ZIP file</span><input type="file" id="rfqZipFile" accept=".zip,application/zip,application/x-zip-compressed"></label>
+    </div>
     <div class="bd rfq-grid">
       <section><h2>Main drawing (PDF or CAD)</h2>
-        <label class="drop bulk-drop" id="rfqMainDrop" for="rfqMainFile"><div class="big">Drop the main / assembly drawing</div><div class="sub">PDF, DXF, STEP or DWG. Operation-labelled dimensions in PDF/STEP and operation-named geometry layers in DXF are extracted where available. DWG requires the configured ODA converter.</div><span class="btn">Choose drawing file</span><input type="file" id="rfqMainFile" accept=".pdf,application/pdf,.dxf,.step,.stp,.dwg"></label>
+        <label class="drop bulk-drop" id="rfqMainDrop" for="rfqMainFile"><div class="big">Drop the main / assembly drawing</div><div class="sub">PDF, DXF, STEP or DWG. Operation-labelled dimensions in PDF/STEP and operation-named geometry layers in DXF are extracted where available. DWG requires the configured ODA converter.</div><span class="btn">Choose drawing file</span><input type="file" id="rfqMainFile" accept=".pdf,application/pdf,.dxf,.step,.stp,.dwg,.zip"></label>
         <div id="rfqMainInfo" class="rfq-info note">No main drawing loaded.</div>
       </section>
       <section><h2>Sub-part drawings (PDF)</h2>
@@ -126,13 +129,17 @@
         <div class="export"><button class="btn ghost sm" id="rfqXlTemplate" type="button">Download BOM template</button></div>
       </section>
     </div>
-    <div class="hd"><div><h2>BOM and bought-out parts</h2><span class="note" id="rfqLineNote">HT/PLT-coded parts and descriptions beginning with BEND PLT, BENT PLT, PLT or PLATE are BOM items. Other coded parts are bought-outs.</span></div>
-      <div class="export"><input id="rfqSearch" placeholder="Search part or description"><select id="rfqKindFilter"><option value="">All kinds</option><option>PLATE</option><option>TUBE</option><option>SECTION</option><option>BAR</option><option>BOP</option><option>ASSY</option><option>OTHER</option></select><button class="btn ghost sm" id="rfqRecalc" type="button">Re-apply suggestions</button></div></div>
-    <div class="bd"><div class="manual-part-actions"><button class="btn" id="rfqAddLine" type="button">+ Add part manually</button><span class="note">Add a part number, description and quantity without uploading another file.</span></div><div id="rfqTiles" class="tiles"></div><div class="scroll" id="rfqTable"></div><p class="note rfq-legend"><i class="lg upd"></i>updated from sub drawing / Excel &nbsp; <i class="lg sug"></i>system suggestion (not yet confirmed) &nbsp; <i class="lg miss"></i>missing input</p></div>
-    <div class="hd"><h2>Separate BOM and bought-outs</h2><div class="export"><button class="btn ghost sm" id="rfqPrint" type="button">Preview parts</button><button class="btn" id="rfqExport" type="button" disabled>Prepare parts workbook</button></div></div>
+    <div class="hd"><div><h2>BOM lines &amp; recommendations</h2><span class="note" id="rfqLineNote">Material and rate are suggested from the drawing, this customer's history and the RM / BOP masters. Edit any cell to override.</span></div>
+      <div class="export"><label class="note lpp-toggle" title="When a matching purchase exists in the SAP register, the recommended rate = last purchase price (+ vehicle for raw material). Manual rates always win."><input type="checkbox" id="rfqUseLpp" checked> Recommend from last purchase price</label><input id="rfqSearch" placeholder="Search part or description"><select id="rfqKindFilter"><option value="">All kinds</option><option>PLATE</option><option>TUBE</option><option>SECTION</option><option>BAR</option><option>BOP</option><option>ASSY</option><option>OTHER</option></select><button class="btn ghost sm" id="rfqRecalc" type="button">Re-apply suggestions</button><button class="btn ghost sm" id="rfqAddLine" type="button">Add line</button></div></div>
+    <div class="bd"><div id="rfqTiles" class="tiles"></div><div class="scroll" id="rfqTable"></div><p class="note rfq-legend"><i class="lg upd"></i>updated from sub drawing / Excel &nbsp; <i class="lg sug"></i>system suggestion (not yet confirmed) &nbsp; <i class="lg miss"></i>missing input</p></div>
+    <div id="bomFmtCard" hidden><div class="hd"><div><h2>BOM · our format (2A RAW MATERIAL)</h2><span class="note" id="bomFmtNote"></span></div><div class="export"><button class="btn ghost sm" id="bomFmtAdd" type="button">+ Add line (not in drawing)</button><button class="btn" id="bomFmtSave" type="button">Save</button><span class="note">BOM report:</span><button class="btn ghost sm" id="bomFmtPdf" type="button">Download PDF</button><button class="btn ghost sm" id="bomFmtXls" type="button">Download Excel</button></div></div>
+    <div class="bd scroll" id="bomFmt"></div></div>
+    <div class="hd"><h2>Quotation</h2><div class="export"><label class="note">Conversion / process Rs per kg <input id="rfqConv" class="num-in" type="number" min="0" step="0.5" value="0"></label><button class="btn ghost sm" id="rfqSave" type="button">Save RFQ Draft</button><button class="btn ghost sm" id="rfqPrint" type="button">Quotation Details / Preview</button><button class="btn" id="rfqExport" type="button" disabled>Generate Quotation</button></div></div>
     <div class="bd"><div id="rfqSummary" class="tiles"></div><p id="rfqStatus" class="note"></p>
+      <details class="bomdocs" id="bomDocsBox"><summary><b>Issued BOM documents</b> <span class="note" id="bomDocsCount"></span></summary>
+        <div class="export"><label class="note" for="bomDocsBranch">Branch</label><select id="bomDocsBranch"></select><span class="note">Numbered per branch and financial year (April–March), e.g. U1/BOM/2026-27/0001. Stored on the server under bom-documents\&lt;branch&gt;\&lt;year&gt;.</span></div>
+        <div class="scroll" id="bomDocsTable"></div></details>
       <div id="rfqApproval" class="approval-box"></div></div>
-    <div hidden><input id="rfqConv" type="number" value="0"><button id="rfqSave" type="button">Save draft</button></div>
   </section>
 
   <section class="card" id="iisPanel" hidden>
@@ -162,7 +169,7 @@
     <div class="bd">
       <div class="export"><input id="basePriceSearch" placeholder="Search description or parameter"><select id="basePriceCategory"><option value="">All categories</option></select><span class="note" id="basePriceVersion"></span></div>
       <div class="scroll" id="basePriceEditor"></div>
-      <div class="fields mt" id="basePriceActions" hidden><div class="fld"><label for="basePriceReason">Reason for pricing change</label><input id="basePriceReason" maxlength="500" placeholder="Optional - a default reason is recorded"></div><div class="fld" style="justify-content:flex-end"><button class="btn ghost" id="basePriceCancel" type="button">Cancel changes</button><button class="btn" id="basePriceSave" type="button">Save changes</button></div></div>
+      <div class="fields mt" id="basePriceActions" hidden><div class="fld"><label for="basePriceReason">Reason for pricing change</label><input id="basePriceReason" maxlength="500" placeholder="Required for authorized changes"></div><div class="fld" style="justify-content:flex-end"><button class="btn ghost" id="basePriceCancel" type="button">Cancel changes</button><button class="btn" id="basePriceSave" type="button">Save changes</button></div></div>
       <div class="mt" id="basePriceHistory"></div>
       <div class="mt" id="workbookPricingEvidence">
         <h2>Values found in the supplied quotation workbooks</h2>
@@ -205,24 +212,10 @@
 </main>
 </div>
 
-<dialog id="manualPartDialog" class="dlg quote-dialog" aria-labelledby="manualPartTitle">
-  <form method="dialog" id="manualPartForm">
-    <h2 id="manualPartTitle">Add part manually</h2>
-    <p class="note">Enter a part number and quantity. HT/PLT-coded parts and descriptions beginning with BEND PLT, BENT PLT, PLT or PLATE are grouped as BOM; other coded parts are grouped as bought-outs.</p>
-    <div class="fields tight">
-      <div class="fld"><label for="manualPartNo">Part number *</label><input id="manualPartNo" required maxlength="120" autocomplete="off"></div>
-      <div class="fld"><label for="manualPartDrawing">Drawing number (optional)</label><input id="manualPartDrawing" maxlength="120" autocomplete="off"></div>
-      <div class="fld wide"><label for="manualPartDesc">Description</label><input id="manualPartDesc" maxlength="500" autocomplete="off"></div>
-      <div class="fld"><label for="manualPartQty">Quantity *</label><input id="manualPartQty" type="number" min="0.001" step="any" value="1" required></div>
-    </div>
-    <p class="status err" id="manualPartError" role="alert"></p>
-    <div class="export"><button class="btn" id="manualPartAdd" type="button">Add part</button><button class="btn ghost" id="manualPartCancel" type="button">Cancel</button></div>
-  </form>
-</dialog>
 <dialog id="quoteDetailsDialog" class="dlg quote-dialog">
   <form method="dialog" id="quoteDetailsForm">
     <h2>Customer and Quotation Details</h2>
-    <p class="note">Enter the customer details for this workbook. Customer name, address, quotation number and date are required. Prices are not calculated in this workflow.</p>
+    <p class="note">Details apply to this RFQ only. Customer name and address are required for final generation.</p>
     <h3 class="sub-h">Customer details</h3>
     <div class="fields quote-fields">
       <div class="fld"><label for="qdCustomer">Customer / company name *</label><input id="qdCustomer" required></div>
@@ -234,7 +227,7 @@
     </div>
     <h3 class="sub-h">Quotation details</h3>
     <div class="fields quote-fields">
-      <div class="fld"><label for="qdNumber">Quotation number *</label><input id="qdNumber"></div><div class="fld"><label for="qdDate">Quotation date *</label><input id="qdDate" type="date"></div>
+      <div class="fld"><label for="qdBranch">Branch (unit) *</label><select id="qdBranch"></select></div><div class="fld"><label for="qdNumber">Quotation number</label><input id="qdNumber"></div><div class="fld"><label for="qdAmend">Amendment no.</label><input id="qdAmend" readonly title="Changes only with Regenerate as amendment"></div><div class="fld wide"><label for="qdAmendReason">Reason for amendment</label><input id="qdAmendReason" placeholder="e.g. qty change, rate revision, customer drawing rev 01"></div><div class="fld"><label for="qdDate">Quotation date</label><input id="qdDate" type="date"></div>
       <div class="fld"><label for="qdValidity">Valid till</label><input id="qdValidity" type="date"></div><div class="fld"><label for="qdProject">Project name</label><input id="qdProject"></div>
       <div class="fld wide"><label for="qdSubject">Quotation subject</label><input id="qdSubject"></div><div class="fld"><label for="qdEnquiry">Customer enquiry / reference</label><input id="qdEnquiry"></div>
       <div class="fld"><label for="qdBasis">Price basis</label><input id="qdBasis"></div><div class="fld"><label for="qdCurrency">Currency</label><input id="qdCurrency" value="INR"></div>
@@ -249,13 +242,18 @@
       <div class="fld wide"><label for="qdRemarks">Additional remarks</label><textarea id="qdRemarks" rows="2"></textarea></div>
     </div>
     <p class="status err" id="qdError"></p>
-    <div class="export"><button class="btn ghost" id="qdCancel" type="button">Cancel</button><button class="btn ghost" id="qdDraft" type="button" hidden>Save as Draft</button><button class="btn ghost" id="qdPreview" type="button">Preview Quotation</button><button class="btn" id="qdGenerate" type="button">Review Details and Continue</button></div>
+    <div class="export"><button class="btn ghost" id="qdCancel" type="button">Cancel</button><button class="btn ghost" id="qdDraft" type="button">Save as Draft</button><button class="btn ghost" id="qdPreview" type="button">Preview Quotation</button><button class="btn" id="qdGenerate" type="button">Generate Quotation</button></div>
   </form>
 </dialog>
 <dialog id="quotePreviewDialog" class="dlg quote-dialog">
-  <div><h2>Quotation Preview</h2><div id="quotePreviewBody"></div><p class="status err" id="quotePreviewIssues"></p>
-    <div class="export"><button class="btn ghost" id="qpEdit" type="button">Edit Details</button><button class="btn ghost" id="qpRegenerate" type="button">Refresh Preview</button><button class="btn" id="qpDownload" type="button" disabled>Download Excel Quotation</button></div>
+  <div><h2>Quotation Preview <span id="qpAmendTag" class="chip"></span></h2><div id="qpHistory"></div><div id="qpAmendBox" class="amend-box" hidden><label for="qpAmendReason"><b>Reason for amendment <span id="qpAmendNext"></span></b></label><input id="qpAmendReason" placeholder="What changed? e.g. quantity 10 to 25 nos, rate revision, drawing rev 01"><div class="export"><button class="btn ghost sm" id="qpAmendCancel" type="button">Cancel</button><button class="btn sm" id="qpAmendGo" type="button">Create amendment</button></div></div><div id="quotePreviewBody"></div><div id="quotePreviewIssues"></div>
+    <div class="export"><button class="btn ghost" id="qpEdit" type="button">Edit Customer Details</button><button class="btn ghost" id="qpRegenerate" type="button">Regenerate (same amendment)</button><button class="btn ghost" id="qpAmend" type="button">Regenerate as amendment</button><button class="btn" id="qpDownload" type="button" disabled>Download Excel Quotation</button></div>
   </div>
+</dialog>
+<dialog id="dupDialog" class="dlg" aria-labelledby="dupTitle">
+  <h2 id="dupTitle">Already uploaded</h2>
+  <div id="dupBody"></div>
+  <div class="export"><button class="btn" id="dupEdit" type="button">Edit</button><button class="btn ghost" id="dupProceed" type="button">Proceed</button><button class="btn ghost" id="dupCancel" type="button">Cancel</button></div>
 </dialog>
 <dialog id="pwDialog" class="dlg" aria-labelledby="pwTitle">
   <form method="dialog" id="pwForm">
@@ -287,14 +285,16 @@
 <script src="js/core.js?v=2026.12.04-12"></script>
 <script src="js/pricing.js?v=2026.12.04-12"></script>
 <script src="js/pricing-evidence.js?v=2026.12.04-13"></script>
-<script src="js/rfq-parse.js?v=2026.12.07-7"></script>
+<script src="js/rfq-parse.js?v=2026.12.04-13"></script>
 <script src="js/drawing-extract.js?v=2026.12.04-23"></script>
-<script src="js/rfq-masters.js?v=2026.12.07-5"></script>
+<script src="js/rfq-masters.js?v=2026.12.07-1"></script>
+<script src="js/rfq-files.js?v=2026.12.07-1"></script>
 <script src="js/lpp.js?v=2026.12.05-2"></script>
-<script src="js/rfq.js?v=2026.12.07-7"></script>
+<script src="js/bom-format.js?v=2026.12.05-10"></script>
+<script src="js/rfq.js?v=2026.12.07-1"></script>
 <script src="js/rfq-dashboard.js?v=2026.12.05-9"></script>
 <script src="js/company-config.js?v=2026.12.04-12"></script>
-<script src="js/quotation-output.js?v=2026.12.07-7"></script>
+<script src="js/quotation-output.js?v=2026.12.07-1"></script>
 <script src="js/iis.js?v=2026.12.05-1"></script>
 <script src="js/tracker.js?v=2026.12.05-8"></script>
 <script src="js/auth.js?v=2026.12.04-12"></script>
