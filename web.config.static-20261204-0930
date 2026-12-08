@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- IIS configuration for a static site. No .NET, PHP or URL Rewrite module is needed. -->
+<configuration>
+  <system.webServer>
+
+    <defaultDocument enabled="true">
+      <files>
+        <clear />
+        <add value="index.html" />
+      </files>
+    </defaultDocument>
+
+    <directoryBrowse enabled="false" />
+
+    <staticContent>
+      <!-- remove first so the site still loads if the server already defines the type -->
+      <remove fileExtension=".js" />
+      <mimeMap fileExtension=".js" mimeType="application/javascript" />
+      <remove fileExtension=".json" />
+      <mimeMap fileExtension=".json" mimeType="application/json" />
+      <remove fileExtension=".map" />
+      <mimeMap fileExtension=".map" mimeType="application/json" />
+      <remove fileExtension=".xlsx" />
+      <mimeMap fileExtension=".xlsx" mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+      <clientCache cacheControlMode="UseMaxAge" cacheControlMaxAge="01:00:00" />
+    </staticContent>
+
+    <urlCompression doStaticCompression="true" doDynamicCompression="false" />
+
+    <httpProtocol>
+      <customHeaders>
+        <remove name="X-Powered-By" />
+        <add name="X-Content-Type-Options" value="nosniff" />
+        <add name="X-Frame-Options" value="SAMEORIGIN" />
+        <add name="Referrer-Policy" value="no-referrer" />
+      </customHeaders>
+    </httpProtocol>
+
+    <!-- keep server-side files out of the public site -->
+    <security>
+      <requestFiltering>
+        <hiddenSegments>
+          <add segment="node_modules" />
+          <add segment="server.js" />
+          <add segment="package.json" />
+          <add segment="data" />
+        </hiddenSegments>
+        <fileExtensions>
+          <add fileExtension=".md" allowed="false" />
+          <add fileExtension=".ps1" allowed="false" />
+          <add fileExtension=".cmd" allowed="false" />
+          <add fileExtension=".bat" allowed="false" />
+          <add fileExtension=".log" allowed="false" />
+        </fileExtensions>
+      </requestFiltering>
+    </security>
+
+  </system.webServer>
+</configuration>

@@ -1,0 +1,52 @@
+﻿**********************
+Windows PowerShell transcript start
+Start time: 20261205111206
+Username: MTG\administrator
+RunAs User: MTG\administrator
+Machine: SISRVR (Microsoft Windows NT 10.0.14393.0)
+Host Application: C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -Command if((Get-ExecutionPolicy ) -ne 'AllSigned') { Set-ExecutionPolicy -Scope Process Bypass }; & 'C:\Quotation-approval\setup-secure.ps1'
+Process ID: 9256
+PSVersion: 5.1.14393.9685
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.14393.9685
+BuildVersion: 10.0.14393.9685
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+
+RFQ & Quotation Approvals - secure mode setup
+Site folder: C:\Quotation-approval
+Data folder: C:\Quotation-Data
+
+  [OK]   Running as Administrator
+  [OK]   New program files found
+  [OK]   Node.js v26.13.1
+  [OK]   IIS URL Rewrite installed
+  [OK]   IIS Application Request Routing installed
+  [OK]   ARR proxy already on
+  [OK]   IIS site: RFQ
+Service is running (sign-in page answered 200 )
+First sign-in: user Admin, password in data\FIRST-ADMIN-PASSWORD.txt - change it straight away (menu at top right), then delete that file.
+Data folder: C:\Quotation-Data   Backups: C:\Quotation-Data\backups   Audit log: C:\Quotation-Data\audit.log
+  [OK]   Service answers on port 8090 (HTTP 200)
+  [OK]   web.config already in secure mode
+  [OK]   IIS restarted
+PS>TerminatingError(Invoke-WebRequest): "
+Bad Request
+
+Bad Request - Invalid Hostname
+HTTP Error 400. The request hostname is invalid.
+
+"
+  ....   Could not test http://localhost:3003/: The remote server returned an error: (400) Bad Request.
+
+Done. Open the site in a browser and press Ctrl+F5.
+First sign-in:  User ID  Admin   Password in data\FIRST-ADMIN-PASSWORD.txt  -> change it at once (menu at top right), then delete that file.
+Data: C:\Quotation-Data   (backups, audit.log, server.log)
+
+**********************
+Windows PowerShell transcript end
+End time: 20261205111224
+**********************

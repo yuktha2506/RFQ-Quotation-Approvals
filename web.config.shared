@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- IIS configuration for SECURE SHARED mode: IIS forwards every request to the Node service, which asks
+     for a user ID and password before any page, drawing template or data is served.
+     Needs the URL Rewrite and Application Request Routing (ARR) modules. Rename this file to web.config only
+     after following "Secure shared mode on IIS" in docs\RFQ-MODULE.md, otherwise IIS answers HTTP 500.19. -->
+<configuration>
+  <system.webServer>
+
+    <!-- All requests go to the sign-in-protected Node service on this server only. -->
+    <rewrite>
+      <rules>
+        <rule name="RFQ secure app" stopProcessing="true">
+          <match url="(.*)" />
+          <action type="Rewrite" url="http://127.0.0.1:8090/{R:1}" appendQueryString="true" />
+        </rule>
+      </rules>
+    </rewrite>
+
+    <defaultDocument enabled="true">
+      <files>
+        <clear />
+        <add value="index.html" />
+      </files>
+    </defaultDocument>
+
+    <directoryBrowse enabled="false" />
+
+    <staticContent>
+      <!-- remove first so the site still loads if the server already defines the type -->
+      <remove fileExtension=".js" />
+      <mimeMap fileExtension=".js" mimeType="application/javascript" />
+      <remove fileExtension=".json" />
+      <mimeMap fileExtension=".json" mimeType="application/json" />
+      <remove fileExtension=".map" />
+      <mimeMap fileExtension=".map" mimeType="application/json" />
+      <remove fileExtension=".xlsx" />
+      <mimeMap fileExtension=".xlsx" mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+      <clientCache cacheControlMode="UseMaxAge" cacheControlMaxAge="01:00:00" />
+    </staticContent>
+
+    <urlCompression doStaticCompression="true" doDynamicCompression="false" />
+
+    <httpProtocol>
+      <customHeaders>
+        <remove name="X-Powered-By" />
+        <add name="X-Content-Type-Options" value="nosniff" />
+        <add name="X-Frame-Options" value="SAMEORIGIN" />
+        <add name="Referrer-Policy" value="no-referrer" />
+      </customHeaders>
+    </httpProtocol>
+
+    <!-- keep server-side files out of the public site -->
+    <security>
+      <requestFiltering>
+        <hiddenSegments>
+          <add segment="node_modules" />
+          <add segment="server.js" />
+          <add segment="package.json" />
+        </hiddenSegments>
+        <denyUrlSequences>
+          <!-- the data folder (/data/...) is never served; /api/data is the app's data service and must stay open -->
+          <add sequence="/data/" />
+        </denyUrlSequences>
+        <fileExtensions>
+          <add fileExtension=".md" allowed="false" />
+          <add fileExtension=".ps1" allowed="false" />
+          <add fileExtension=".cmd" allowed="false" />
+          <add fileExtension=".bat" allowed="false" />
+          <add fileExtension=".log" allowed="false" />
+        </fileExtensions>
+      </requestFiltering>
+    </security>
+
+  </system.webServer>
+</configuration>
