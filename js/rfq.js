@@ -19,15 +19,9 @@
     S.basePriceSnapshot = { version: BASE_PRICE.version(), values: values };
     return S.basePriceSnapshot;
   }
-  // Always the live Masters & Price List value. The snapshot is kept only as a record of what was used when the RFQ was saved;
-  // it must never override a value an administrator has since changed.
   function baseVal(key) {
+    if (S.basePriceSnapshot && Object.prototype.hasOwnProperty.call(S.basePriceSnapshot.values, key)) return Number(S.basePriceSnapshot.values[key]);
     return BASE_PRICE.getValue(key);
-  }
-  // Re-derive every auto-suggested rate / grade from the current master. Manually entered values are kept.
-  function applyLiveRates() {
-    S.lines.forEach(function (l) { if (l.gradeSrc === 'suggested') l.gradeSrc = ''; if (l.rateSrc === 'suggested') l.rateSrc = ''; });
-    suggestAll();
   }
   M.setBasePriceProvider(baseVal);
   var toastTimer;
@@ -63,7 +57,7 @@
 
   /* ---------------- line helpers ---------------- */
   function newLine(o) {
-    return Object.assign({ id: M.uid(), parentId: null, level: 0, sno: '', partNo: '', desc: '', pdfDescription: '', pdfDrawingNo: '', manualDrawingNo: '', qty: 1, type: 'OTHER', kind: '', kindLocked: false, drawingGrade: '', grade: '', gradeSrc: '', gradeWhy: '', thk: null, l: null, b: null, tubeLg: null, wt: null, wtSrc: '', bomWt: null, rate: null, rateSrc: '', rateWhy: '', cutLengthMm: null, bendLengthMm: null, weldLengthMm: null, machiningLengthMm: null, operationSources: {}, src: 'manual', page: null, subDrg: null, updated: [], remarks: '', size: '' }, o || {});
+    return Object.assign({ id: M.uid(), parentId: null, level: 0, sno: '', partNo: '', desc: '', qty: 1, type: 'OTHER', kind: '', kindLocked: false, drawingGrade: '', grade: '', gradeSrc: '', gradeWhy: '', thk: null, l: null, b: null, tubeLg: null, wt: null, wtSrc: '', bomWt: null, rate: null, rateSrc: '', rateWhy: '', cutLengthMm: null, bendLengthMm: null, weldLengthMm: null, machiningLengthMm: null, operationSources: {}, src: 'manual', page: null, subDrg: null, updated: [], remarks: '', size: '' }, o || {});
   }
   var OP_LENGTHS = [['cutLengthMm','Cut mm'],['bendLengthMm','Bend mm'],['weldLengthMm','Weld mm'],['machiningLengthMm','Machine mm']];
   function applyOperationMeasurements(line, operationData) {
@@ -92,34 +86,8 @@
       S.main.operationReview = data;
     }
   }
-  // Some drawing BOMs read as one cell: "45 2215-0014 M12-1.75 PLAIN HEX NUT" in the part-number column and nothing in
-  // description. Drop the repeated item number, then split the part code from the description text.
-  function splitPartCell(r) {
-    var part = String(r.partNo || '').replace(/\s+/g, ' ').trim();
-    if (String(r.desc || '').trim() || !part || r.sno == null || r.sno === '') return r;
-    var m = part.match(new RegExp('^' + String(r.sno).replace(/[^0-9A-Za-z]/g, '') + '\\s+(.+)$'));
-    if (!m) return r;
-    var rest = m[1], c = rest.match(/^([A-Za-z0-9][A-Za-z0-9\-\/.]*[0-9][A-Za-z0-9\-\/.]*)\s+(\S.*)$/);
-    return Object.assign({}, r, c ? { partNo: c[1], desc: c[2] } : { partNo: '', desc: rest });
-  }
   function fromRow(r, extra) {
-    r = splitPartCell(r);
-    var opts = Object.assign({ sno: r.sno == null ? '' : r.sno, partNo: r.partNo || '', desc: r.desc || '', qty: num(r.qty) || 1, type: r.type || 'OTHER', drawingGrade: r.grade || '', thk: r.thk || null, l: r.l || null, b: r.b || null, tubeLg: r.tubeLg || null, bomWt: r.bomWt == null ? null : num(r.bomWt), page: r.page || null, size: r.size || '', remarks: r.remarks || '' }, extra || {});
-    var line = newLine(opts);
-    if (opts.src === 'main' || opts.src === 'sub-bom') {
-      line.pdfType = r.type || '';
-      line.pdfDescription = r.desc || '';
-      line.rowMaterial = String(r.material || '').trim();
-      line.pdfDrawingNo = opts.drawingNo || '';
-      // Many drawings specify material once in the title block, not on each BOM row.
-      // Carry that drawing-level grade onto extracted parts when a row has no grade.
-      line.pdfGrade = r.grade || opts.drawingGrade || '';
-      // A bought-out part (nut, bolt, spring, pipe ...) has its own specification, never the drawing's plate material:
-      // keep only the grade read from its own row.
-      if (matchesBoughtOutKeyword(line)) line.pdfGrade = r.grade || '';
-      if (line.pdfGrade) line.drawingGrade = line.pdfGrade; else if (matchesBoughtOutKeyword(line)) line.drawingGrade = '';
-    }
-    return line;
+    return newLine(Object.assign({ sno: r.sno == null ? '' : r.sno, partNo: r.partNo || '', desc: r.desc || '', qty: num(r.qty) || 1, type: r.type || 'OTHER', drawingGrade: r.grade || '', thk: r.thk || null, l: r.l || null, b: r.b || null, tubeLg: r.tubeLg || null, bomWt: r.bomWt == null ? null : num(r.bomWt), page: r.page || null, size: r.size || '', remarks: r.remarks || '' }, extra || {}));
   }
   var byId = function (id) { return S.lines.find(function (l) { return l.id === id; }); };
   var childrenOf = function (id) { return S.lines.filter(function (l) { return l.parentId === id; }); };
@@ -134,25 +102,23 @@
   var customer = function () { return $('#rfqCustomer').value.trim(); };
 
   /* ---------------- applying a child drawing to its BOM line ---------------- */
-  var SNAP = ['grade', 'gradeSrc', 'drawingGrade', 'rowMaterial', 'pdfType', 'pdfGrade', 'pdfDescription', 'pdfDrawingNo', 'wt', 'wtSrc', 'thk', 'l', 'b', 'type', 'desc', 'updated', 'subDrg', 'cutLengthMm', 'bendLengthMm', 'weldLengthMm', 'machiningLengthMm', 'operationSources', 'operationWarnings', 'operationCandidates', 'operationFindings'];
+  var SNAP = ['grade', 'gradeSrc', 'drawingGrade', 'wt', 'wtSrc', 'thk', 'l', 'b', 'type', 'desc', 'updated', 'subDrg', 'cutLengthMm', 'bendLengthMm', 'weldLengthMm', 'machiningLengthMm', 'operationSources', 'operationWarnings', 'operationCandidates', 'operationFindings'];
   function applyDetail(line, d, srcName, tag) {
     line.snap = line.snap || {};
     if (!line.snap[tag]) { var s = {}; SNAP.forEach(function (k) { s[k] = Array.isArray(line[k]) ? line[k].slice() : line[k]; }); line.snap[tag] = s; }
     var upd = new Set(line.updated || []);
     line.subDrg = { name: srcName, drgNo: d.drgNo, rev: d.rev, title: d.title, tag: tag };
-    if (d.drgNo) line.pdfDrawingNo = d.drgNo;
-    if (d.title && String(d.title).trim() && String(d.title).trim().toUpperCase() !== String(d.drgNo || '').trim().toUpperCase()) line.pdfDescription = String(d.title).trim();
-    if (d.material && !d.assembly && line.gradeSrc !== 'user') { line.drawingGrade = d.material; line.pdfGrade = d.material; line.grade = d.material; line.gradeSrc = 'sub'; upd.add('grade'); }
+    if (d.material && line.gradeSrc !== 'user') { line.drawingGrade = d.material; line.grade = d.material; line.gradeSrc = 'sub'; upd.add('grade'); }
     if (d.weight != null && line.wtSrc !== 'user' && !d.assembly) { line.wt = d.weight; line.wtSrc = 'sub drawing'; upd.add('wt'); }
     if (d.thk) { line.thk = d.thk; upd.add('thk'); }
     if (d.l) { line.l = d.l; upd.add('l'); }
     if (d.b) { line.b = d.b; upd.add('b'); }
     applyOperationMeasurements(line, d.operations);
-    if (d.type && d.type !== 'OTHER' && d.type !== 'ASSY') { line.type = d.type; line.pdfType = d.type; }
+    if (d.type && d.type !== 'OTHER' && d.type !== 'ASSY') line.type = d.type;
     if (!line.desc && d.title) { line.desc = d.title; upd.add('desc'); }
     if (d.children && d.children.length) {
       removeLines(S.lines.filter(function (c) { return c.parentId === line.id && c.fromTag === tag; }));
-      var kids = d.children.map(function (r) { return fromRow(r, { parentId: line.id, level: line.level + 1, src: 'sub-bom', fromTag: tag, subOf: srcName, drawingNo: d.drgNo || srcName, drawingGrade: r.grade || (isBomPart(r) && !matchesBoughtOutKeyword({ desc: d.material || '' }) ? d.material || '' : '') }); });
+      var kids = d.children.map(function (r) { return fromRow(r, { parentId: line.id, level: line.level + 1, src: 'sub-bom', fromTag: tag, subOf: srcName }); });
       insertAfterBranch(line, kids);
       if (!line.kindLocked) line.kind = 'ASSY';
     }
@@ -177,41 +143,10 @@
     while (changed && guard++ < 6) { changed = false; S.subs.forEach(function (s) { if (s.status === 'unmatched' && !s.manual && matchSub(s)) changed = true; }); }
   }
 
-  function removeMainDrawing() {
-    if (!S.main) return;
-    var name = S.main.name || 'main drawing';
-    if (!confirm('Remove ' + name + ' and its extracted parts? Manual parts are kept. Uploaded Excel item lists remain available and will be reapplied.')) return;
-    if (S.main.viewUrl) URL.revokeObjectURL(S.main.viewUrl);
-    S.main = null; S.restored = null;
-    S.lines = S.lines.filter(function (line) { return line.src === 'manual'; });
-    if (S.xl) applyExcel(true, S.xl, false);
-    if (S.xlChild) applyExcel(true, S.xlChild, true);
-    S.subs.forEach(function (sub) { sub.lineId = null; sub.status = 'unmatched'; sub.manual = false; sub.why = 'Main drawing removed; upload a main drawing to match this file.'; });
-    $('#rfqMainInfo').textContent = 'No main drawing loaded.';
-    suggestAll(); render(); renderSubs();
-    toast('Removed ' + name + '.');
-  }
-  function viewMainDrawing() {
-    if (!S.main || !S.main.file || !/\.pdf$/i.test(S.main.name || '')) return;
-    var url = S.main.viewUrl || (S.main.viewUrl = URL.createObjectURL(S.main.file)), opened = window.open(url, '_blank');
-    if (opened) { try { opened.opener = null; } catch (_) {} }
-    if (!opened) {
-      var link = document.createElement('a'); link.href = url; link.target = '_blank'; link.rel = 'noopener';
-      document.body.appendChild(link); link.click(); link.remove();
-    }
-  }
-  function removeSubDrawing(id) {
-    var sub = S.subs.find(function (item) { return item.id === id; }); if (!sub || sub.status === 'reading') return;
-    if (!confirm('Remove ' + sub.name + '? Any changes applied from this child drawing will be reverted.')) return;
-    if (sub.lineId) revertDetail(byId(sub.lineId), sub.id);
-    S.subs = S.subs.filter(function (item) { return item.id !== id; });
-    retryUnmatched(); suggestAll(); render(); renderSubs();
-    toast('Removed ' + sub.name + '.');
-  }
-
   /* ---------------- main drawing ---------------- */
-  async function loadMain(file) {
-    if (S.lines.some(function (l) { return l.gradeSrc === 'user' || l.rateSrc === 'user'; }) && !confirm('Replace the main drawing? Lines and your manual edits will be rebuilt from the new drawing. Sub drawings and Excel are re-applied.')) return;
+  async function loadMain(file, opts) {
+    opts = opts || {};
+    if (!opts.noConfirm && S.lines.some(function (l) { return l.gradeSrc === 'user' || l.rateSrc === 'user'; }) && !confirm('Replace the main drawing? Lines and your manual edits will be rebuilt from the new drawing. Sub drawings and Excel are re-applied.')) return;
     $('#rfqMainInfo').innerHTML = '<span class="spin"></span>Reading ' + esc(file.name) + '…';
     try {
       await BASE_PRICE.ready.catch(function () {});
@@ -219,12 +154,8 @@
       var isPdf = /\.pdf$/i.test(file.name), pages = [], parsed;
       if (isPdf) { pages = await readPdf(file); parsed = P.parse(pages, file.name); parsed.operations = DRAWING_EXTRACT.pdf(pages); }
       else parsed = await DRAWING_EXTRACT.readCad(file);
-      if (S.main && S.main.viewUrl) URL.revokeObjectURL(S.main.viewUrl);
-      S.main = { file: file, name: file.name, parsed: parsed, pages: pages.length || 1, format: parsed.format || 'PDF' }; S.restored = null;
-      var mainMaterialGrade = parsed.meta && parsed.meta.material || '';
-      // A drawing-level material that names a bought-out item (for example "HEAD NUT GR 8.8") is not a plate grade; do not copy it onto BOM parts.
-      if (mainMaterialGrade && matchesBoughtOutKeyword({ desc: mainMaterialGrade })) mainMaterialGrade = '';
-      S.lines = (parsed.rows || []).map(function (r) { return fromRow(r, { src: 'main', drawingNo: parsed.meta && parsed.meta.drgNo || file.name, drawingGrade: r.grade || (isBomPart(r) ? mainMaterialGrade : '') }); });
+      S.main = { file: file, name: file.name, parsed: parsed, pages: pages.length || 1, format: parsed.format || 'PDF', ref: opts.ref || { file: file, name: file.name }, zipNote: opts.zipNote || '' }; S.restored = null; S.bomL1 = null;
+      S.lines = (parsed.rows || []).map(function (r) { return fromRow(r, { src: 'main' }); });
       if (isPdf) {
         if (S.lines.length === 1) applyOperationMeasurements(S.lines[0], parsed.operations);
         // Extra sheets in the same PDF can supply operation labels for their matched BOM part.
@@ -243,14 +174,18 @@
       if (S.xl) applyExcel(true, S.xl, false);
       if (S.xlChild) applyExcel(true, S.xlChild, true);
       applyMainOperationMeasurements();
-      var meta = parsed.meta || {};
-      $('#rfqMainInfo').innerHTML = '<div class="rfq-file-actions"><span class="rfq-file-name" title="' + esc(file.name) + '">' + esc(file.name) + '</span>' + (isPdf ? '<button class="btn ghost sm" id="rfqMainView" type="button">View</button>' : '') + '<button class="btn ghost sm" id="rfqMainRemove" type="button">Remove</button></div>';
-      var viewButton = $('#rfqMainView'); if (viewButton) viewButton.onclick = viewMainDrawing;
-      $('#rfqMainRemove').onclick = removeMainDrawing;
+      var meta = parsed.meta;
+      var rowCount = (parsed.rows || []).length, sourceSummary = parsed.operations && Object.keys(parsed.operations.values || {}).length ? ' · ' + Object.keys(parsed.operations.values).length + ' operation length(s) extracted' : '';
+      var warnSummary = ''; // operation-length warnings are not shown in the drawing summary
+      var reviewSummary = S.main.operationReview ? ' · Assembly-level operation lengths need assignment to the applicable parts: ' + OP_LENGTHS.filter(function (f) { return S.main.operationReview.values[f[0]]; }).map(function (f) { var m = S.main.operationReview.values[f[0]]; return f[1] + ' ' + Number(m.value).toLocaleString('en-IN') + ' mm'; }).join(', ') : '';
+      var findingSummary = ''; // detected process notes are kept on the lines, not repeated in the drawing summary
+      $('#rfqMainInfo').innerHTML = '<b>' + esc(meta.drgNo || file.name) + '</b>' + (meta.rev ? ' · Rev ' + esc(meta.rev) : '') + (meta.title ? ' · ' + esc(meta.title) : '') + '<br>' + rowCount + ' BOM lines (' + esc(parsed.format || S.main.format) + ')' + (isPdf ? ' · ' + pages.length + ' page' + (pages.length === 1 ? '' : 's') : '') + sourceSummary + warnSummary + reviewSummary + findingSummary + (meta.material ? ' · Material ' + esc(meta.material) : '') + (meta.weight ? ' · ' + fmt(meta.weight) + ' kg' : '') + (rowCount ? '' : '<br><span class="status err">No BOM table found. Load the BOM from Excel or add lines manually.</span>') + (S.main.zipNote ? '<br><small>' + esc(S.main.zipNote) + '</small>' : '') + fileActions('main');
       if (meta.customer) customerFromDrawing(meta.customer);
       suggestAll(); render(); renderSubs();
+      return true;
     } catch (e) {
       $('#rfqMainInfo').innerHTML = '<span class="status err">' + esc(e.message || 'Could not read drawing file') + '</span>';
+      return false;
     }
   }
   function customerFromDrawing(name) {
@@ -267,12 +202,12 @@
   }
 
   /* ---------------- sub drawings ---------------- */
-  async function addSubs(files) {
+  async function addSubs(files, refs) {
     var list = Array.prototype.slice.call(files).filter(function (f) { return /\.pdf$/i.test(f.name) || f.type === 'application/pdf'; });
     for (var i = 0; i < list.length; i++) {
       var f = list[i];
       if (S.subs.some(function (s) { return s.name === f.name && s.size === f.size; })) continue;
-      var sub = { id: 'sub-' + M.uid(), file: f, name: f.name, size: f.size, status: 'reading' };
+      var sub = { id: 'sub-' + M.uid(), file: f, name: f.name, size: f.size, status: 'reading', ref: (refs && refs[f.name]) || { file: f, name: f.name } };
       S.subs.push(sub); renderSubs();
       try { var pages = await readPdf(f); sub.detail = P.detail(pages, f.name); sub.detail.operations = DRAWING_EXTRACT.pdf(pages); sub.pages = pages.length; matchSub(sub); }
       catch (e) { sub.status = 'failed'; sub.why = e.message || 'Could not read PDF'; }
@@ -287,7 +222,7 @@
       var info = s.status === 'reading' ? 'Reading…' : s.status === 'failed' ? 'Failed · ' + s.why : line ? 'Updated line ' + esc(lineLabel(line)) + ' · ' + esc(s.why || '') : 'Not matched · ' + esc(s.why || '');
       var facts = [d.drgNo, d.material, d.thk ? d.thk + ' thk' : '', d.weight != null ? fmt(d.weight) + ' kg' : '', d.children && d.children.length ? d.children.length + ' child parts' : ''].filter(Boolean).join(' · ');
       return '<div class="bulk-row"><span><b>' + esc(s.name) + '</b><small>' + esc(facts) + '</small><small>' + info + '</small></span>' +
-        (s.status === 'failed' || s.status === 'reading' ? '<span class="chip warn">' + esc(s.status) + '</span>' : '<select data-assign="' + s.id + '" aria-label="Assign drawing to BOM line">' + opts(s.lineId) + '</select>') + (s.status === 'reading' ? '' : '<button class="btn ghost sm" data-sub-remove="' + s.id + '" type="button">Remove</button>') + '</div>';
+        (s.status === 'failed' || s.status === 'reading' ? '<span class="chip warn">' + esc(s.status) + '</span>' : (s.status === 'saved' ? '' : '<select data-assign="' + s.id + '" aria-label="Assign drawing to BOM line">' + opts(s.lineId) + '</select>')) + fileActions('sub', s) + '</div>';
     }).join('');
     $$('[data-assign]').forEach(function (sel) {
       sel.onchange = function () {
@@ -300,8 +235,258 @@
         suggestAll(); render(); renderSubs();
       };
     });
-    $$('[data-sub-remove]').forEach(function (button) { button.onclick = function () { removeSubDrawing(button.dataset.subRemove); }; });
   }
+
+  /* ---------------- drawing files: view / remove, ZIP upload, stored uploads ---------------- */
+  // Every uploaded drawing (PDF, or ZIP of PDFs) is fingerprinted (SHA-256). The file is kept on the server and its
+  // BOM lines are kept in RFQ format (same shape as a saved RFQ snapshot) in the 'uploads' table, so uploading the
+  // same file again offers Edit (open the saved data) or Proceed (read the file again).
+  var BRANCHES = ['UNIT 1', 'UNIT 2', 'UNIT 3', 'UNIT 4', 'ADDITIVE MFG'];
+  function nowIso() { return new Date().toISOString(); }
+  function isPdfName(n) { return /\.pdf$/i.test(String(n || '')); }
+  function baseName(n) { return String(n || '').replace(/\.[^.]+$/, ''); }
+  function mainRef() { return (S.main && S.main.ref) || (S.restored && S.restored.fileRef) || null; }
+  function refOut(r) { return r ? { name: r.name || '', fid: r.fid || null, hash: r.hash || null, uploadId: r.uploadId || null } : null; }
+  function fileActions(kind, sub) {
+    var ref = kind === 'main' ? mainRef() : sub && sub.ref, id = kind === 'main' ? 'main' : sub.id;
+    var canView = !!(ref && (ref.file || ref.fid) && isPdfName(ref.name));
+    return '<span class="file-acts">' + (canView ? '<button type="button" class="btn ghost sm" data-fview="' + id + '" title="Open the drawing in a new tab">View</button>' : '') +
+      '<button type="button" class="btn ghost sm" data-fremove="' + id + '" title="Remove this drawing from the RFQ">Remove</button></span>';
+  }
+  function viewFile(id) {
+    var ref = id === 'main' ? mainRef() : (S.subs.find(function (x) { return x.id === id; }) || {}).ref;
+    if (!ref) return;
+    RFQ_FILES.view(ref).catch(function (e) { toast(e.message); });
+  }
+  function removeMain() {
+    var name = (S.main && S.main.name) || (S.restored && (S.restored.mainFile || S.restored.drgNo)) || 'the main drawing';
+    var top = S.lines.filter(function (l) { return l.src === 'main' && !l.parentId; }), n = top.length;
+    if (!confirm('Remove ' + name + ' from this RFQ?\n\n' + (n ? 'Its ' + n + ' BOM line(s) and their child lines are removed. ' : '') + 'Child drawings stay in the list and are matched again when you load another main drawing. The stored copy on the server is kept.')) return;
+    removeLines(top);
+    S.main = null; S.restored = null; S.bomL1 = null;
+    S.subs.forEach(function (x) { if (x.lineId && !byId(x.lineId)) { x.lineId = null; x.status = x.status === 'saved' ? 'saved' : 'unmatched'; x.why = 'main drawing removed'; } });
+    $('#rfqMainInfo').textContent = 'No main drawing loaded.';
+    suggestAll(); render(); renderSubs(); snapshotUploads();
+    toast('Removed ' + name + '.');
+  }
+  function removeSub(id) {
+    var i = S.subs.findIndex(function (x) { return x.id === id; }); if (i < 0) return;
+    var sub = S.subs[i], line = sub.lineId && byId(sub.lineId);
+    if (!confirm('Remove ' + sub.name + ' from this RFQ?' + (line && sub.status !== 'saved' ? '\n\nThe values it filled in on line ' + lineLabel(line) + ' are put back to what they were before.' : ''))) return;
+    if (line && sub.status !== 'saved') revertDetail(line, sub.id);
+    S.subs.splice(i, 1);
+    suggestAll(); render(); renderSubs(); snapshotUploads();
+    toast('Removed ' + sub.name + '.');
+  }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('[data-fview],[data-fremove]'); if (!b || !b.closest('#rfqWorkflow')) return;
+    if (b.dataset.fview) viewFile(b.dataset.fview);
+    else if (b.dataset.fremove === 'main') removeMain(); else removeSub(b.dataset.fremove);
+  });
+
+  /* ---- stored uploads ---- */
+  function uploads() { return M.data().uploads || (M.data().uploads = []); }
+  function findUpload(hash) { return uploads().find(function (u) { return u.hash === hash; }) || null; }
+  function uploadById(id) { return uploads().find(function (u) { return u.id === id; }) || null; }
+  async function rememberUpload(file, hash, role, extra, noStore) {
+    var rec = findUpload(hash), who = M.me() || {};
+    if (!rec) { rec = { id: M.uid(), hash: hash, name: file.name, size: file.size, type: (/\.zip$/i.test(file.name) ? 'zip' : String(file.name.split('.').pop() || '').toLowerCase()), role: role, at: nowIso(), by: who.username || M.currentUser() || '', byName: who.name || who.username || M.currentUser() || '' }; uploads().push(rec); }
+    Object.assign(rec, extra || {}); rec.lastUsed = nowIso(); rec.uses = (rec.uses || 0) + 1;
+    if (!noStore && !rec.fid && RFQ_FILES.shared()) {
+      try { rec.fid = await RFQ_FILES.store(file, 'drawing:' + hash.slice(0, 16)); }
+      catch (e) { toast('The drawing data is saved, but the file copy could not be stored on the server: ' + e.message); }
+    }
+    // the shared data may have been refreshed while the file was being sent
+    var cur = uploadById(rec.id); if (!cur) uploads().push(rec); else if (cur !== rec) Object.assign(cur, rec);
+    M.save(); return uploadById(rec.id) || rec;
+  }
+  function lightDetail(d) { d = d || {}; return { drgNo: d.drgNo || '', title: d.title || '', rev: d.rev || '', material: d.material || '', weight: d.weight == null ? null : d.weight, thk: d.thk || null, children: [] }; }
+  function fileSnapshot() {
+    return { main: refOut(mainRef()), subs: S.subs.filter(function (x) { return x.status !== 'reading'; }).map(function (x) { return { id: x.id, name: x.name, lineId: x.lineId || null, why: x.why || '', detail: lightDetail(x.detail), ref: refOut(x.ref) }; }), uploadIds: (S.uploadIds || []).slice() };
+  }
+  /* RFQ-format copy of the current lines on every upload record of this RFQ */
+  function snapshotUploads(rfq) {
+    if (!S.uploadIds || !S.uploadIds.length) return;
+    var meta = (S.main && S.main.parsed && S.main.parsed.meta) || S.restored || {}, files = fileSnapshot();
+    var snap = { at: nowIso(), meta: Object.assign({}, meta, { mainFile: (S.main && S.main.name) || meta.mainFile || '', fileRef: files.main }), lines: S.lines.map(function (l) { var o = Object.assign({}, l); delete o.snap; return o; }), files: files };
+    S.uploadIds.forEach(function (id) {
+      var u = uploadById(id); if (!u) return;
+      u.snapshot = snap; u.drgNo = meta.drgNo || u.drgNo || ''; u.title = meta.title || meta.partName || u.title || ''; u.lineCount = S.lines.length;
+      if (rfq) { u.rfqId = rfq.id; u.rfqNo = rfq.rfqNo; u.customer = rfq.customer; }
+    });
+    if (!RFQ_FILES.shared()) { var keep = uploads().filter(function (u) { return u.snapshot; }).sort(function (a, b) { return String(b.lastUsed).localeCompare(String(a.lastUsed)); }).slice(25); keep.forEach(function (u) { delete u.snapshot; }); }
+    M.save();
+  }
+  function whenText(iso) { var d = new Date(iso); return isNaN(d) ? String(iso || '') : d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); }
+  /* "Already uploaded" dialog: resolves 'edit', 'proceed' or null (cancel) */
+  function askExisting(u, file, more) {
+    return new Promise(function (resolve) {
+      var root = (u.parentId && uploadById(u.parentId)) || u, rfq = linkedRfq(root), d = $('#dupDialog');
+      $('#dupTitle').textContent = file.name + ' was already uploaded';
+      $('#dupBody').innerHTML = '<table class="dup-tab"><tbody>' +
+        '<tr><th>Uploaded</th><td>' + esc(whenText(u.at)) + (u.byName ? ' by ' + esc(u.byName) : '') + (u.uses > 1 ? ' · used ' + u.uses + ' times' : '') + '</td></tr>' +
+        (root !== u ? '<tr><th>Part of</th><td>' + esc(root.name) + '</td></tr>' : '') +
+        ((root.drgNo || u.drgNo) ? '<tr><th>Drawing</th><td>' + esc(root.drgNo || u.drgNo) + (root.title ? ' · ' + esc(root.title) : '') + '</td></tr>' : '') +
+        '<tr><th>Saved data</th><td>' + (rfq ? 'RFQ <b>' + esc(rfq.rfqNo) + '</b> · ' + esc(rfq.customer) + ' · ' + esc(rfq.status || '') : root.snapshot ? (root.lineCount || root.snapshot.lines.length) + ' BOM lines (not yet saved as an RFQ)' : 'no lines saved yet') + '</td></tr>' +
+        (more ? '<tr><th>Also known</th><td>' + esc(more) + '</td></tr>' : '') + '</tbody></table>' +
+        '<p class="note"><b>Edit</b> opens the saved data so you can change it. <b>Proceed</b> reads the file again and continues as a new upload.</p>';
+      $('#dupEdit').disabled = !(rfq && rfq.snapshot) && !root.snapshot;
+      var done = function (v) { d.close(); resolve(v); };
+      $('#dupEdit').onclick = function () { done('edit'); }; $('#dupProceed').onclick = function () { done('proceed'); }; $('#dupCancel').onclick = function () { done(null); };
+      d.oncancel = function () { resolve(null); };
+      d.showModal();
+    });
+  }
+  function linkedRfq(u) {
+    var list = M.data().rfqs || [];
+    return (u.rfqId && list.find(function (r) { return r.id === u.rfqId; })) || (u.rfqNo && list.find(function (r) { return r.rfqNo === u.rfqNo && norm(r.customer) === norm(u.customer || r.customer); })) || null;
+  }
+  function openExisting(u) {
+    var root = (u.parentId && uploadById(u.parentId)) || u, rfq = linkedRfq(root);
+    if (rfq && rfq.snapshot) { restore(rfq); S.uploadIds = [root.id]; return; }
+    if (!root.snapshot) { toast('No saved lines for ' + root.name + ' yet. Use Proceed to read it again.'); return; }
+    if (S.lines.length && !confirm('Open the saved data of ' + root.name + '? The lines on the RFQ screen will be replaced.')) return;
+    var snap = root.snapshot;
+    S.main = null; S.xl = null; S.xlChild = null; S.bomL1 = null; S.quoteDetails = null;
+    S.restored = Object.assign({}, snap.meta || {}, { fileRef: snap.files && snap.files.main || (snap.meta && snap.meta.fileRef) || null });
+    S.lines = (snap.lines || []).map(function (l) { return Object.assign({}, l); });
+    S.subs = restoredSubs(snap.files); S.uploadIds = [root.id];
+    var m = S.restored;
+    $('#rfqMainInfo').innerHTML = '<b>' + esc(m.drgNo || root.name) + '</b>' + (m.rev ? ' · Rev ' + esc(m.rev) : '') + (m.title ? ' · ' + esc(m.title) : '') + '<br>Opened the saved data of ' + esc(root.name) + ' (uploaded ' + esc(whenText(root.at)) + (root.byName ? ' by ' + esc(root.byName) : '') + '). Edit the lines, then save the RFQ.' + fileActions('main');
+    renderSubs(); customerHint(); suggestAll(); render(); showTab('rfqWorkflow');
+  }
+  function restoredSubs(files) {
+    return ((files && files.subs) || []).map(function (x) { return { id: x.id || ('sub-' + M.uid()), name: x.name, lineId: x.lineId && byId(x.lineId) ? x.lineId : null, why: x.why || 'saved', detail: x.detail || {}, ref: x.ref || { name: x.name }, status: 'saved' }; });
+  }
+  /* check a set of files against earlier uploads; returns false when the user chose Edit or Cancel */
+  // children of the RFQ already on screen are not asked about again (a ZIP re-reads all its children)
+  async function checkKnown(files, hashes, skipCurrent) {
+    var cur = S.uploadIds || [];
+    var known = files.map(function (f, i) { return { f: f, u: findUpload(hashes[i]) }; }).filter(function (x) { return x.u && !(skipCurrent && (cur.indexOf(x.u.id) >= 0 || cur.indexOf(x.u.parentId) >= 0)); });
+    if (!known.length) return true;
+    var more = known.length > 1 ? (known.length - 1) + ' more of these files were uploaded before: ' + known.slice(1, 6).map(function (x) { return x.f.name; }).join(', ') + (known.length > 6 ? ' …' : '') : '';
+    var ch = await askExisting(known[0].u, known[0].f, more);
+    if (ch === 'edit') { openExisting(known[0].u); return false; }
+    return ch === 'proceed';
+  }
+
+  /* ---- main drawing (single file) ---- */
+  async function handleMainFile(file) {
+    if (/\.(zip|7z|rar)$/i.test(file.name)) return handleZip(file);
+    var hash;
+    try { hash = await RFQ_FILES.sha256(file); } catch (e) { hash = null; }
+    if (hash && !(await checkKnown([file], [hash]))) return;
+    var ok = await loadMain(file); if (!ok || !hash) return;
+    var rec = await rememberUpload(file, hash, 'main', {});
+    if (S.main) { S.main.ref = { file: file, name: file.name, fid: rec.fid || null, hash: hash, uploadId: rec.id }; }
+    S.uploadIds = [rec.id];
+    snapshotUploads();
+  }
+  /* ---- child drawings ---- */
+  async function handleSubFiles(files) {
+    var list = Array.prototype.slice.call(files).filter(function (f) { return isPdfName(f.name) || f.type === 'application/pdf'; });
+    if (!list.length) return;
+    var hashes = [];
+    for (var i = 0; i < list.length; i++) { try { hashes.push(await RFQ_FILES.sha256(list[i])); } catch (e) { hashes.push(null); } }
+    if (!(await checkKnown(list, hashes, true))) return;
+    var refs = {}, parent = S.uploadIds && S.uploadIds[0];
+    for (i = 0; i < list.length; i++) {
+      if (!hashes[i]) continue;
+      var rec = await rememberUpload(list[i], hashes[i], 'child', parent ? { parentId: parent } : {});
+      refs[list[i].name] = { file: list[i], name: list[i].name, fid: rec.fid || null, hash: hashes[i], uploadId: rec.id };
+      if (!parent) { S.uploadIds = (S.uploadIds || []).concat([rec.id]); }
+    }
+    await addSubs(list, refs);
+    snapshotUploads();
+  }
+  /* ---- ZIP with the master drawing and its child drawings (file name = part number) ---- */
+  async function pickMaster(pdfs) {
+    var infos = [];
+    for (var i = 0; i < pdfs.length; i++) {
+      var f = pdfs[i];
+      try { var pages = await readPdf(f), parsed = P.parse(pages, f.name); infos.push({ file: f, key: norm(baseName(f.name)), parts: (parsed.rows || []).map(function (r) { return norm(r.partNo); }).filter(Boolean), rows: (parsed.rows || []).length, pages: pages.length }); }
+      catch (e) { infos.push({ file: f, key: norm(baseName(f.name)), parts: [], rows: 0, pages: 0, error: e.message }); }
+    }
+    var lists = function (a, key) { return a.parts.some(function (p) { return p === key || (p.length >= 4 && key.length >= 4 && (key.indexOf(p) === 0 || p.indexOf(key) === 0)); }); };
+    infos.forEach(function (a) {
+      a.hits = infos.filter(function (b) { return b !== a && lists(a, b.key); }).length;
+      a.listedBy = infos.filter(function (b) { return b !== a && lists(b, a.key); }).length;
+    });
+    // the master is the drawing that lists the others in its BOM and is not itself listed in another drawing's BOM
+    var cands = infos.filter(function (a) { return a.rows > 0; });
+    var roots = cands.filter(function (a) { return !a.listedBy; });
+    var pool = (roots.length ? roots : cands).slice().sort(function (a, b) { return b.hits - a.hits || b.rows - a.rows || b.pages - a.pages; });
+    return { master: pool[0] || null, infos: infos };
+  }
+  async function handleZip(file) {
+    var info = $('#rfqMainInfo'), hash = null;
+    try { hash = await RFQ_FILES.sha256(file); } catch (e) { hash = null; }
+    var asked = !!(hash && findUpload(hash));
+    if (hash && !(await checkKnown([file], [hash]))) return;
+    if (!asked && S.lines.length && !confirm('Load ' + file.name + '? The lines and drawings on the RFQ screen are replaced by the drawings in this ZIP.')) return;
+    info.innerHTML = '<span class="spin"></span>Opening ' + esc(file.name) + '…';
+    try {
+      var z = await RFQ_FILES.pdfsFromZip(file);
+      if (!z.pdfs.length) throw Error('No PDF drawings found in ' + file.name + (z.skipped.length ? ' (skipped: ' + z.skipped.join(', ') + ')' : '') + '.');
+      info.innerHTML = '<span class="spin"></span>Reading ' + z.pdfs.length + ' drawings from ' + esc(file.name) + '…';
+      var pick = await pickMaster(z.pdfs);
+      if (!pick.master) throw Error('None of the ' + z.pdfs.length + ' PDFs in ' + file.name + ' has a BOM table, so the master drawing cannot be found. Upload the master drawing on its own, then the child drawings.');
+      var master = pick.master.file, children = z.pdfs.filter(function (f) { return f !== master; });
+      var zipRec = hash ? await rememberUpload(file, hash, 'zip', { files: z.pdfs.map(function (f) { return f.name; }), master: master.name }, true) : null;
+      var refs = {};
+      for (var i = 0; i < z.pdfs.length; i++) {
+        var f = z.pdfs[i], h = await RFQ_FILES.sha256(f);
+        info.innerHTML = '<span class="spin"></span>Saving drawing ' + (i + 1) + ' of ' + z.pdfs.length + '…';
+        var rec = await rememberUpload(f, h, f === master ? 'main' : 'child', zipRec ? { parentId: zipRec.id, zip: file.name } : {});
+        refs[f.name] = { file: f, name: f.name, fid: rec.fid || null, hash: h, uploadId: rec.id };
+      }
+      S.subs = []; S.uploadIds = zipRec ? [zipRec.id] : [];
+      var note = 'From ' + file.name + ': ' + z.pdfs.length + ' PDF' + (z.pdfs.length === 1 ? '' : 's') + ' · master ' + master.name + ' · ' + children.length + ' child drawing' + (children.length === 1 ? '' : 's') + (z.skipped.length ? ' · skipped ' + z.skipped.length + ': ' + z.skipped.slice(0, 4).join(', ') + (z.skipped.length > 4 ? ' …' : '') : '');
+      var ok = await loadMain(master, { noConfirm: true, ref: refs[master.name], zipNote: note });
+      if (!ok) return;
+      if (children.length) await addSubs(children, refs);
+      snapshotUploads();
+      var matched = S.subs.filter(function (x) { return x.status === 'matched'; }).length;
+      toast(file.name + ': master ' + master.name + ', ' + matched + ' of ' + children.length + ' child drawings matched to their BOM lines' + (matched < children.length ? '. Assign the others from the child drawing list.' : '.'));
+    } catch (e) { info.innerHTML = '<span class="status err">' + esc(e.message || 'Could not read the ZIP file') + '</span>'; }
+  }
+
+  /* ---- branch-wise BOM documents ---- */
+  function branchList() {
+    var seen = {}; return BRANCHES.concat((M.data().tracker || []).map(function (r) { return r.branch; })).filter(function (b) { b = String(b || '').trim(); if (!b || b === 'UNASSIGNED' || seen[b]) return false; seen[b] = 1; return true; });
+  }
+  function fillBranches(sel, value) { sel.innerHTML = '<option value="">Choose branch…</option>' + branchList().map(function (b) { return '<option' + (b === value ? ' selected' : '') + '>' + esc(b) + '</option>'; }).join(''); if (value && sel.value !== value) { sel.insertAdjacentHTML('beforeend', '<option selected>' + esc(value) + '</option>'); } }
+  function finYearOf(d) { var y = d.getFullYear(), s0 = d.getMonth() >= 3 ? y : y - 1; return s0 + '-' + String((s0 + 1) % 100).padStart(2, '0'); }
+  function branchCodeOf(b) { var t = String(b || '').toUpperCase().trim(), m = t.match(/^UNIT\s*(\d+)$/); if (m) return 'U' + m[1]; if (/ADDITIVE/.test(t)) return 'AM'; return ((t.match(/[A-Z0-9]+/g) || ['BR']).map(function (w) { return /^\d+$/.test(w) ? w : w[0]; }).join('').slice(0, 6)) || 'BR'; }
+  /* numbers the document in its branch series and keeps it (server: file in DATA_DIR/bom-documents/<branch>/<FY>/) */
+  async function issueBomDoc(blob, name, qd, meta) {
+    var branch = String(qd.branch || '').trim().toUpperCase();
+    if (!branch) throw Error('Choose the branch (unit) in Customer and Quotation Details. Every BOM document is numbered in its branch series.');
+    var info = { branch: branch, name: name, rfqNo: $('#rfqNo').value.trim(), quoteNo: qd.number || '', amend: qd.amend || 'R00', customer: qd.customerName || '', drgNo: meta.drgNo || '' };
+    if (RFQ_FILES.shared()) {
+      await M.flush();
+      var q = Object.keys(info).map(function (k) { return k + '=' + encodeURIComponent(info[k]); }).join('&');
+      var r = await fetch('api/bomdoc?' + q, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream' }, body: blob });
+      var b = await r.json().catch(function () { return {}; });
+      if (!r.ok) throw Error(b.error || ('Could not store the BOM document (HTTP ' + r.status + ')'));
+      M.adoptServer(b); return b.doc;
+    }
+    var fy = finYearOf(new Date()), list = M.data().bomdocs || (M.data().bomdocs = []);
+    var seq = list.filter(function (d) { return d.branch === branch && d.fy === fy; }).reduce(function (m, d) { return Math.max(m, Number(d.seq) || 0); }, 0) + 1, code = branchCodeOf(branch);
+    var doc = Object.assign({ id: M.uid(), docNo: code + '/BOM/' + fy + '/' + String(seq).padStart(4, '0'), branchCode: code, fy: fy, seq: seq, fileName: '', size: blob.size, by: M.currentUser() || '', at: nowIso(), local: true }, info);
+    doc.fileName = doc.docNo.replace(/\//g, '-') + ' ' + name; list.push(doc); M.save(); return doc;
+  }
+  function renderBomDocs() {
+    var box = $('#bomDocsTable'); if (!box) return;
+    var sel = $('#bomDocsBranch'), cur = sel.value; fillBranches(sel, cur); sel.options[0].textContent = 'All branches';
+    var list = (M.data().bomdocs || []).filter(function (d) { return !cur || d.branch === cur; }).slice().sort(function (a, b) { return String(b.at).localeCompare(String(a.at)); });
+    $('#bomDocsCount').textContent = list.length + ' document' + (list.length === 1 ? '' : 's');
+    box.innerHTML = list.length ? '<table><thead><tr><th>Document no.</th><th>Branch</th><th>FY</th><th>RFQ / quotation</th><th>Customer</th><th>Drawing</th><th>Issued</th><th></th></tr></thead><tbody>' + list.slice(0, 300).map(function (d) {
+      return '<tr><td><b class="mono">' + esc(d.docNo) + '</b></td><td>' + esc(d.branch) + '</td><td>' + esc(d.fy) + '</td><td>' + esc([d.rfqNo, d.quoteNo && d.quoteNo !== d.rfqNo ? d.quoteNo : '', d.amend].filter(Boolean).join(' · ')) + '</td><td>' + esc(d.customer) + '</td><td>' + esc(d.drgNo) + '</td><td>' + esc(whenText(d.at)) + (d.byName || d.by ? '<small>' + esc(d.byName || d.by) + '</small>' : '') + '</td><td>' + (d.local ? '<small>not stored (browser-only mode)</small>' : '<a class="btn ghost sm" href="api/bomdoc?id=' + encodeURIComponent(d.id) + '">Download</a>') + '</td></tr>';
+    }).join('') + '</tbody></table>' : '<div class="empty">No BOM documents issued' + (cur ? ' for ' + esc(cur) : '') + ' yet. They are numbered when a quotation workbook is downloaded.</div>';
+  }
+  document.addEventListener('rfq-data-changed', function () { if (!$('#rfqWorkflow').hidden) renderBomDocs(); });
+  $('#bomDocsBranch').addEventListener('change', renderBomDocs);
 
   /* ---------------- Excel BOM ---------------- */
   var XL_FIELDS = [
@@ -392,7 +577,7 @@
       if (depth != null) lastAt[depth] = line.id;
       var set = function (k, v, mark) { if (v === '' || v == null) return; line[k] = v; if (mark !== false) upd.add(k); };
       if (r.item !== undefined && r.item !== '') set('sno', r.item, false);
-      if (r.desc && r.desc !== line.desc) { set('desc', r.desc); line.descSrc = 'excel'; }
+      if (r.desc && r.desc !== line.desc) set('desc', r.desc);
       if (num(r.qty) != null) set('qty', num(r.qty));
       if (r.material && line.gradeSrc !== 'user') { line.drawingGrade = P.findGrade(r.material) || r.material; line.grade = line.drawingGrade; line.gradeSrc = 'excel'; upd.add('grade'); }
       if (num(r.thk) != null) set('thk', num(r.thk));
@@ -418,69 +603,13 @@
   }
 
   /* ---------------- recommendations ---------------- */
-  function startsBomPlateDescription(text) {
-    var d = String(text || '').trim().replace(/^(?:(?:SNO|ITEM|NO)\s*)?\d+\s*[.)\-:]?\s*/i, '').replace(/^[#*•\-]+\s*/, '');
-    return /^(?:(?:BEND(?:ING)?|BENT|ROLL(?:ED|ING)?)\s*[-:]?\s*)?(?:PLT|PLATE)(?![A-Z])/i.test(d);
-  }
-  // Bought-out = the description contains one of these keywords. Everything else is a BOM (manufactured) item.
-  var BOUGHT_OUT_PATTERNS = [
-    /(?:^|[^A-Z])SPRINGS?(?![A-Z])/,                          // SPRING, SPRING LOCATOR, SPRING WASHER
-    /(?:^|[^A-Z])[A-Z]{0,12}NUT(?:S|TED)?(?![A-Z])/,          // NUT, NUTS, HEXNUT, LOCKNUT, JAMNUT, M10NUT
-    /(?:^|[^A-Z])[A-Z]{0,12}BOLT(?:S|ED)?(?![A-Z])/,          // BOLT, BOLTS, HEXBOLT, UBOLT, EYEBOLT
-    /(?:^|[^A-Z])PIPES?(?![A-Z])/,                            // PIPE, PIPES, PIPE CLAMP
-    /(?:^|[^A-Z])RODS?(?![A-Z])/,                             // ROD, RODS, TIE ROD
-    /(?:^|[^A-Z])HOSES?(?![A-Z])/,                            // HOSE, HOSES
-    /(?:^|[^A-Z])RUBBER/,                                     // RUBBER, RUBBERISED
-    /(?:^|[^A-Z])STRAINERS?(?![A-Z])/,                        // STRAINER
-    /(?:^|[^A-Z])FILLER ?BREATHERS?(?![A-Z])/,                // FILLER BREATHER
-    /(?:^|[^A-Z])THREAD(?:ED)? ?BUSH(?:ES|ING|INGS)?(?![A-Z])/ // THREADED BUSH
-  ];
-  function boughtOutText(line) {
-    if (!line) return '';
-    // Only the row's own text. Never the material / grade column: a drawing-level material such as "HEAD NUT GR 8.8" is copied onto every part and would turn all of them into bought-outs.
-    // rowMaterial is the row's OWN material cell (e.g. "HEAD NUT GR 8.8"), kept apart from the drawing-level grade that is copied onto every part.
-    var parts = [line.partNo, line.desc, line.pdfDescription, line.subDrg && line.subDrg.title, line.name, line.description, line.rowMaterial];
-    return parts.filter(function (x) { return x != null && x !== ''; }).map(function (x) { return String(x).toUpperCase().replace(/[^A-Z0-9]+/g, ' '); }).join(' | ');
-  }
-  function matchesBoughtOutKeyword(line) { var t = boughtOutText(line); return !!t && BOUGHT_OUT_PATTERNS.some(function (re) { return re.test(t); }); }
-  function isBoughtOutPart(line) { return matchesBoughtOutKeyword(line); }
-  function isBomPart(line) {
-    if (!line || !boughtOutText(line).replace(/[ |]/g, '')) return false;
-    return !isBoughtOutPart(line);
-  }
-  function applyPartCodeKind(line) {
-    var code = String(line.partNo || '').trim();
-    if (line.kindSrc === 'user' || childrenOf(line.id).length || (!code && !isBomPart(line))) return;
-    if (isBomPart(line)) {
-      // HT-coded parts and plate descriptions are manufactured BOM items. Keep an available
-      // material type; otherwise infer plate from dimensions or retain as OTHER.
-      if (startsBomPlateDescription(line.desc) || startsBomPlateDescription(line.pdfDescription)) {
-        line.type = 'PLATE'; line.kind = 'PLATE';
-      } else if (line.kind === 'BOP' || line.kind === 'ASSY') {
-        var type = String(line.type || '').toUpperCase();
-        line.kind = RM_KINDS.indexOf(type) >= 0 ? type : (line.thk && line.l && line.b ? 'PLATE' : 'OTHER');
-      }
-    } else {
-      // Description matches a bought-out keyword (nut, bolt, pipe, ...): purchased and priced as BOP.
-      line.kind = 'BOP';
-    }
-    line.kindLocked = true;
-  }
   function suggest(line) {
-    applyPartCodeKind(line);
     if (!line.kindLocked) line.kind = M.classify(Object.assign({}, line, { children: childrenOf(line.id) }));
     var cust = customer(), ctx = { drawingMaterial: S.main && S.main.parsed.meta.material };
     var rec = M.recommendMaterial(cust, line, ctx);
     line.gradeAlt = rec.alternatives || [];
-    var shortDrawingGrade = /^[A-Z]\s*\d{1,3}$/i.test(String(line.drawingGrade || '').trim());
-    var fullGradeRecommendation = [rec.grade].concat(rec.alternatives || []).map(function (g) { return P.findGrade(g); })
-      .find(function (g) { return /\bIS\s*2062\b/i.test(g) && /\bE\s*\d{3}\b/i.test(g); });
     if (line.gradeSrc !== 'user' && line.gradeSrc !== 'sub' && line.gradeSrc !== 'excel') {
       if (line.kind === 'BOP' || line.kind === 'ASSY') { line.grade = line.drawingGrade || ''; line.gradeSrc = line.drawingGrade ? 'drawing' : ''; line.gradeWhy = ''; }
-      else if (shortDrawingGrade && fullGradeRecommendation) {
-        line.grade = fullGradeRecommendation; line.gradeSrc = 'suggested';
-        line.gradeWhy = 'suggested: customer material history; drawing BOM says ' + line.drawingGrade + ' — verify';
-      }
       else if (M.realGrade(line.drawingGrade)) { line.grade = line.drawingGrade; line.gradeSrc = 'drawing'; line.gradeWhy = 'from drawing BOM'; }
       else { line.grade = rec.grade || ''; line.gradeSrc = rec.grade ? 'suggested' : ''; line.gradeWhy = rec.grade ? 'suggested: ' + rec.source : 'no history yet'; }
     } else if (line.gradeSrc === 'sub') line.gradeWhy = 'from sub drawing'; else if (line.gradeSrc === 'excel') line.gradeWhy = 'from Excel';
@@ -501,28 +630,7 @@
   }
   function useLpp() { try { return localStorage.getItem('rfq.useLpp') !== '0'; } catch (e) { return true; } }
   function vehicleRate() { var v = {}; (M.data().rm || []).forEach(function (r) { var n = num(r.vehicle); if (n != null) v[n] = (v[n] || 0) + 1; }); var k = Object.keys(v).sort(function (a, b) { return v[b] - v[a]; })[0]; return k != null ? +k : 1.5; }
-  function suggestAll() {
-    for (var i = S.lines.length - 1; i >= 0; i--) suggest(S.lines[i]);
-    // If several like BOM items have the same full customer grade suggestion,
-    // offer that value for other short C20-style tokens in the same material
-    // category. Keep it labelled as a suggestion so the drawing value remains
-    // visible to the reviewer and can be corrected when it is genuinely C20.
-    var votes = {};
-    S.lines.forEach(function (line) {
-      if (line.gradeSrc !== 'suggested' || !isBomPart(line) || RM_KINDS.indexOf(line.kind) < 0) return;
-      var grade = P.findGrade(line.grade || '');
-      if (!/\bIS\s*2062\b/i.test(grade) || !/\bE\s*\d{3}\b/i.test(grade)) return;
-      var key = line.kind + '|' + norm(grade); if (!votes[key]) votes[key] = { grade: grade, count: 0, kind: line.kind }; votes[key].count++;
-    });
-    var consensus = Object.keys(votes).map(function (k) { return votes[k]; }).filter(function (v) { return v.count >= 2; });
-    S.lines.forEach(function (line) {
-      if (line.gradeSrc !== 'drawing' || !isBomPart(line) || !/^[A-Z]\s*\d{1,3}$/i.test(String(line.drawingGrade || '').trim())) return;
-      var matching = consensus.filter(function (v) { return v.kind === line.kind; });
-      if (matching.length !== 1) return;
-      line.grade = matching[0].grade; line.gradeSrc = 'suggested';
-      line.gradeWhy = 'suggested: same grade recommended for ' + matching[0].count + ' similar BOM items; drawing BOM says ' + line.drawingGrade + ' — verify';
-    });
-  }
+  function suggestAll() { for (var i = S.lines.length - 1; i >= 0; i--) suggest(S.lines[i]); }
 
   /* ---------------- costing ---------------- */
   function params() { return { ca: baseVal('R_CA'), scrapRate: baseVal('R_SCRAP'), scrapRecovery: baseVal('R_SCRAPREC') }; }
@@ -583,7 +691,7 @@
     var rows = S.lines.filter(function (l) { return (!kf || l.kind === kf) && (!q || (l.partNo + ' ' + l.desc + ' ' + l.grade).toLowerCase().indexOf(q) >= 0); });
     var cell = function (l, f, val, cls, extra) { var u = (l.updated || []).indexOf(f) >= 0 ? ' upd' : ''; return '<input class="in ' + (cls || '') + u + '" data-f="' + f + '" data-id="' + l.id + '" value="' + esc(val == null ? '' : val) + '"' + (extra || '') + '>'; };
     var operationFields = function (l) { var candidates=(l.operationCandidates||[]).map(function(x){return Number(x.value).toLocaleString('en-IN')+' mm';}).join(', '), findings=(l.operationFindings||[]).map(function(x){return x.process+': '+x.evidence+(x.page?' (p.'+x.page+')':'');}).join(' · '); return '<div class="operation-fields">' + OP_LENGTHS.map(function (f) { var src = l.operationSources && l.operationSources[f[0]] || ''; return '<label title="' + esc(src || 'No explicitly labelled process length extracted') + '">' + f[1] + cell(l, f[0], l[f[0]], 'num op-length', ' type="number" min="0" step="0.1"') + '</label>'; }).join('') + (findings ? '<small class="operation-candidates">Detected process notes (review): ' + esc(findings) + '</small>' : '') + (candidates ? '<small class="operation-candidates">Other detected dimensions (verify before assigning): ' + esc(candidates) + '</small>' : '') + (l.operationWarnings && l.operationWarnings.length ? '<small class="operation-warning">' + esc(l.operationWarnings.join(' ')) + '</small>' : '') + '</div>'; };
-    var html = rows.length ? '<table class="parts-table"><thead><tr><th>Item</th><th>Part no</th><th>Description</th><th>Kind</th><th>Material</th><th class="n">THK</th><th class="n">L / A</th><th class="n">B</th><th class="n">Length</th><th class="n">Qty / assy</th><th class="n">Qty / set</th><th class="n">Wt / pc kg</th><th class="n">Rate</th><th class="n">Cost / pc</th><th class="n">Amount / set</th><th></th></tr></thead><tbody>' + rows.map(function (l) {
+    var html = rows.length ? '<table><thead><tr><th>Item</th><th>Part no</th><th>Description</th><th>Kind</th><th>Material</th><th class="n">THK</th><th class="n">L / A</th><th class="n">B</th><th class="n">Length</th><th class="n">Qty / assy</th><th class="n">Qty / set</th><th class="n">Wt / pc kg</th><th class="n">Rate</th><th class="n lpp-h" title="From the SAP purchase register - cannot be edited">Last purchase 🔒</th><th class="n">Cost / pc</th><th class="n">Amount / set</th><th></th></tr></thead><tbody>' + rows.map(function (l) {
       var c = C.rows[l.id], kids = !c.leaf, isRm = RM_KINDS.indexOf(l.kind) >= 0, needRate = c.leaf && c.unit == null;
       var srcChip = l.src === 'main' ? 'Main' + (l.page ? ' p.' + l.page : '') : l.src === 'sub-bom' ? 'Sub BOM' : l.src === 'excel' ? 'Excel' : 'Manual';
       var gradeCls = l.gradeSrc === 'suggested' ? 'sug' : (isRm && !l.grade ? 'miss' : '');
@@ -593,46 +701,59 @@
         '<td class="tree">' + '<span class="lv" style="width:' + (l.level * 14) + 'px"></span>' + (l.level ? '↳ ' : '') + esc(l.sno) + '</td>' +
         '<td>' + cell(l, 'partNo', l.partNo, 'mono') + '</td>' +
         '<td>' + cell(l, 'desc', l.desc) + '<small><span class="chip src">' + esc(srcChip) + '</span>' + (l.subDrg ? ' <span class="chip ok">Sub drg: ' + esc(l.subDrg.drgNo || l.subDrg.name) + (l.subDrg.rev ? ' r' + esc(l.subDrg.rev) : '') + '</span>' : '') + '</small>' + operationFields(l) + '</td>' +
-        '<td><span class="chip">' + (isBomPart(l) ? 'BOM' : 'Bought-out') + '</span></td>' +
+        '<td><select class="in" data-f="kind" data-id="' + l.id + '">' + KINDS.map(function (k) { return '<option' + (k === l.kind ? ' selected' : '') + '>' + k + '</option>'; }).join('') + '</select></td>' +
         '<td>' + (l.kind === 'BOP' || kids ? '<small>' + (l.kind === 'BOP' ? 'bought-out' : 'see child parts') + '</small>' : cell(l, 'grade', l.grade, gradeCls, ' list="rfqGrades"') + '<small class="' + (l.gradeSrc === 'suggested' ? 'why' : '') + '">' + esc(l.gradeWhy || '') + (l.gradeAlt && l.gradeAlt.length && l.gradeSrc === 'suggested' ? ' · also: ' + esc(l.gradeAlt.join(', ')) : '') + '</small>') + '</td>' +
         '<td>' + (isRm ? cell(l, 'thk', l.thk, 'num') : '') + '</td><td>' + (isRm ? cell(l, 'l', l.l, 'num') : '') + '</td><td>' + (isRm ? cell(l, 'b', l.b, 'num') : '') + '</td><td>' + (isRm && l.kind !== 'PLATE' ? cell(l, 'tubeLg', l.tubeLg, 'num') : '') + '</td>' +
         '<td>' + cell(l, 'qty', l.qty, 'num') + '</td><td class="calc n">' + fmt(c.ext, 0) + '</td>' +
         '<td>' + (kids ? '<span class="calc">' + fmt(c.wt, 3) + '</span>' : cell(l, 'wt', l.wt, 'num' + (isRm && c.wt == null ? ' miss' : ''), wtPh) + '<small>' + esc(l.wt != null && l.wt !== '' ? l.wtSrc : c.wtSrc) + '</small>') + '</td>' +
         '<td>' + (kids ? '<small>' + esc(l.rateWhy || '') + '</small>' : cell(l, 'rate', l.rate == null ? '' : Math.round(l.rate * 100) / 100, rateCls) + '<small class="' + (l.rateSrc === 'suggested' ? 'why' : '') + '">' + (l.kind === 'BOP' || l.kind === 'ASSY' ? 'Rs/pc · ' : 'Rs/kg · ') + esc(l.rateWhy || '') + (l.rateHist ? ' · ' + esc(l.rateHist) : '') + '</small>') + '</td>' +
+        '<td class="lpp-c">' + (kids ? '' : l.lpp ? '<b>' + fmt(l.lpp.price) + '</b><small' + (l.lpp.old ? ' class="due-late"' : '') + '>' + esc(RFQ_LPP.show(l.lpp.date) + ' · ' + l.lpp.vendor + (l.lpp.branch ? ' · ' + l.lpp.branch.replace('UNIT ', 'U') : '')) + '</small><small title="' + esc(l.lpp.desc + (l.lpp.avg12 != null ? ' · 12-month avg Rs ' + l.lpp.avg12 + ' · min ' + l.lpp.min12 + ' max ' + l.lpp.max12 : '') + (l.lpp.prev ? ' · previous Rs ' + l.lpp.prev : '')) + '">' + esc(l.lpp.item) + (l.lpp.prev ? ' · prev ' + fmt(l.lpp.prev) : '') + '</small>' : '<small class="note">no purchase found</small>') + '</td>' +
         '<td class="calc n">' + fmt(c.unit) + (c.missing ? '<small>' + c.missing + ' child missing</small>' : '') + '</td><td class="calc n net">' + (c.unit == null ? '' : fmt(c.unit * c.ext)) + '</td>' +
         '<td><button class="x" data-del="' + l.id + '" title="Delete line" aria-label="Delete line">×</button>' + (kids || l.kind === 'ASSY' ? '<button class="btn ghost sm" data-addchild="' + l.id + '" type="button">+ child</button>' : '') + '</td></tr>';
     }).join('') + '</tbody></table>' : '<div class="empty">' + (S.lines.length ? 'No lines match the filter.' : 'Upload the main drawing, or load a BOM from Excel, or add lines manually.') + '</div>';
     $('#rfqTable').innerHTML = html;
+    if (window.RFQ_BOMFMT) setTimeout(function () { try { RFQ_BOMFMT.render(); } catch (e) { if (window.console) console.error(e); } }, 0);
     var tile = function (k, v, main) { return '<div class="tile' + (main ? ' main' : '') + '"><div class="k">' + k + '</div><div class="v">' + v + '</div></div>'; };
-    var leafParts = S.lines.filter(function (l) { return !childrenOf(l.id).length && (String(l.partNo || '').trim() || String(l.desc || '').trim()); });
-    var purchasedParts = leafParts.filter(function (l) { return !isBomPart(l); });
-    $('#rfqSummary').innerHTML = tile('BOM items', leafParts.length - purchasedParts.length) + tile('Bought-out items', purchasedParts.length) + tile('Total leaf parts', leafParts.length);
-    $('#rfqStatus').textContent = 'HT/PLT-coded parts and descriptions beginning with BEND PLT, BENT PLT, PLT or PLATE are grouped as BOM; other coded parts are grouped as bought-outs. The parts workbook contains quantities only; quotation pricing is currently disabled.';
-    $('#rfqExport').disabled = !leafParts.length;
+    $('#rfqSummary').innerHTML = tile('Weight / set (kg)', fmt(t.wt)) + tile('Raw material / set (net of scrap)', fmt(t.rm, 0)) + tile('Bought-out / set', fmt(t.bop, 0)) + (t.other ? tile('Sub-assy priced / set', fmt(t.other, 0)) : '') + tile('Conversion / set', fmt(t.conv, 0)) + tile('Default process costs / set', fmt(t.process, 0)) + tile('Mark-ups (' + fmt(t.markupPct * 100, 1) + '%)', fmt(t.markup, 0)) + tile('Price / set (Rs)', fmt(t.price, 0), true) + tile('Lot of ' + t.lot + ' (Rs)', fmt(t.lotTotal, 0)) + (t.usd ? tile('Price / set (USD)', fmt(t.usd, 0)) : '');
+    var priceReady = BASE_PRICE.rows.length === 38;
+    $('#rfqStatus').textContent = !priceReady ? 'Base Price Master is unavailable or incomplete. Quotation export is disabled until the pricing data is restored.' : S.lines.length ? (t.missing ? t.missing + ' line(s) still need a weight or rate; they are left out of the price until filled.' : 'All lines priced.') + ' Cutting and welding costs require drawing-derived lengths. Bending and machining values are included only when the drawing provides usable operation data and an approved pricing rule exists. Inspection uses the Base Price Master rate per set.' : '';
+    $('#rfqExport').disabled = !S.lines.length || !priceReady;
     bindTable();
+    renderBomDocs();
     document.dispatchEvent(new CustomEvent('rfq-rendered'));
   }
   var pending = false;
   function later() { if (pending) return; pending = true; setTimeout(function () { pending = false; render(); renderSubs(); }, 0); }
+  /* one edit on a line (used by the RFQ table and by the BOM in our format) */
+  function applyEdit(id, f, raw) {
+    var l = byId(id); if (!l) return; var v = String(raw == null ? '' : raw).trim();
+        if (['thk', 'l', 'b', 'tubeLg', 'qty', 'wt', 'rate', 'cutLengthMm', 'bendLengthMm', 'weldLengthMm', 'machiningLengthMm'].indexOf(f) >= 0) v = v === '' ? null : num(v);
+    l[f] = v;
+    if (['cutLengthMm', 'bendLengthMm', 'weldLengthMm', 'machiningLengthMm'].indexOf(f) >= 0) { l.operationSources = l.operationSources || {}; l.operationSources[f] = v == null ? '' : 'manual'; }
+    if (f === 'grade') { l.gradeSrc = v ? 'user' : ''; l.gradeWhy = v ? 'entered' : ''; if (l.rateSrc === 'suggested') l.rateSrc = ''; }
+    if (f === 'rate') { l.rateSrc = v == null ? '' : 'user'; l.rateWhy = v == null ? '' : 'entered'; }
+    if (f === 'wt') l.wtSrc = v == null ? '' : 'user';
+    if (f === 'kind') { l.kindLocked = true; if (RM_KINDS.indexOf(v) >= 0 && v !== 'OTHER') l.type = v === 'BAR' ? 'SECTION' : v; if (l.rateSrc === 'suggested') l.rateSrc = ''; if (l.gradeSrc === 'suggested') l.gradeSrc = ''; }
+    if (f === 'desc' && !l.kindLocked) { var tl = P.toLine({ partNo: l.partNo, desc: v, qty: 1 }); l.type = tl.type; ['thk', 'l', 'b', 'tubeLg'].forEach(function (k) { if (l[k] == null && tl[k]) l[k] = tl[k]; }); if (l.rateSrc === 'suggested') l.rateSrc = ''; }
+    if (f === 'thk' && l.rateSrc === 'suggested') l.rateSrc = '';
+    suggest(l); var p = l.parentId && byId(l.parentId); if (p) suggest(p);
+  }
+  function deleteLine(id, noAsk) { var l = byId(id); if (!l) return false; var n = descendants(l.id).length; if (!noAsk && n && !confirm('Delete this line and its ' + n + ' child line(s)?')) return false; S.subs.forEach(function (s) { if (s.lineId === l.id) { s.lineId = null; s.status = 'unmatched'; s.why = 'line deleted'; s.manual = true; } }); removeLines([l]); suggestAll(); render(); renderSubs(); return true; }
+  function addLine(parentId, fields) {
+    var p = parentId && byId(parentId), c;
+    if (p) { c = newLine(Object.assign({ parentId: p.id, level: p.level + 1, sno: childrenOf(p.id).length + 1, src: 'manual' }, fields || {})); insertAfterBranch(p, [c]); }
+    else { c = newLine(Object.assign({ sno: S.lines.filter(function (l) { return !l.parentId; }).length + 1, src: 'manual' }, fields || {})); S.lines.push(c); }
+    if (fields && fields.kind) c.kindLocked = true;
+    suggestAll(); render(); return c.id;
+  }
   function bindTable() {
     $$('#rfqTable [data-f]').forEach(function (el) {
       el.onchange = function () {
-        var l = byId(el.dataset.id), f = el.dataset.f, v = el.value.trim();
-        if (['thk', 'l', 'b', 'tubeLg', 'qty', 'wt', 'rate', 'cutLengthMm', 'bendLengthMm', 'weldLengthMm', 'machiningLengthMm'].indexOf(f) >= 0) v = v === '' ? null : num(v);
-        l[f] = v;
-        if (f === 'desc') l.descSrc = v ? 'user' : '';
-        if (['cutLengthMm', 'bendLengthMm', 'weldLengthMm', 'machiningLengthMm'].indexOf(f) >= 0) { l.operationSources = l.operationSources || {}; l.operationSources[f] = v == null ? '' : 'manual'; }
-        if (f === 'grade') { l.gradeSrc = v ? 'user' : ''; l.gradeWhy = v ? 'entered' : ''; if (l.rateSrc === 'suggested') l.rateSrc = ''; }
-        if (f === 'rate') { l.rateSrc = v == null ? '' : 'user'; l.rateWhy = v == null ? '' : 'entered'; }
-        if (f === 'wt') l.wtSrc = v == null ? '' : 'user';
-        if (f === 'kind') { l.kindLocked = true; l.kindSrc = 'user'; if (RM_KINDS.indexOf(v) >= 0 && v !== 'OTHER') l.type = v === 'BAR' ? 'SECTION' : v; if (l.rateSrc === 'suggested') l.rateSrc = ''; if (l.gradeSrc === 'suggested') l.gradeSrc = ''; }
-        if (f === 'desc' && !l.kindLocked) { var tl = P.toLine({ partNo: l.partNo, desc: v, qty: 1 }); l.type = tl.type; ['thk', 'l', 'b', 'tubeLg'].forEach(function (k) { if (l[k] == null && tl[k]) l[k] = tl[k]; }); if (l.rateSrc === 'suggested') l.rateSrc = ''; }
-        if (f === 'thk' && l.rateSrc === 'suggested') l.rateSrc = '';
-        suggest(l); var p = l.parentId && byId(l.parentId); if (p) suggest(p);
+        applyEdit(el.dataset.id, el.dataset.f, el.value);
         later();
       };
     });
-    $$('#rfqTable [data-del]').forEach(function (b) { b.onclick = function () { var l = byId(b.dataset.del); var n = descendants(l.id).length; if (n && !confirm('Delete this line and its ' + n + ' child line(s)?')) return; S.subs.forEach(function (s) { if (s.lineId === l.id) { s.lineId = null; s.status = 'unmatched'; s.why = 'line deleted'; s.manual = true; } }); removeLines([l]); suggestAll(); render(); renderSubs(); }; });
+    $$('#rfqTable [data-del]').forEach(function (b) { b.onclick = function () { deleteLine(b.dataset.del); }; });
     $$('#rfqTable [data-addchild]').forEach(function (b) { b.onclick = function () { var p = byId(b.dataset.addchild); var c = newLine({ parentId: p.id, level: p.level + 1, sno: childrenOf(p.id).length + 1 }); insertAfterBranch(p, [c]); suggestAll(); render(); }; });
   }
 
@@ -712,9 +833,10 @@
     var C = compute(), meta = rfqMeta(), t = C.totals, grades = {}, kinds = {};
     S.lines.forEach(function (l) { var r = C.rows[l.id]; if (!r.leaf) return; kinds[l.kind] = (kinds[l.kind] || 0) + 1; if (l.kind !== 'BOP' && l.kind !== 'ASSY' && r.wt != null) { var g = M.realGrade(l.grade) ? l.grade : 'Not set'; grades[g] = (grades[g] || 0) + r.wt * r.ext; } });
     var snapLines = S.lines.map(function (l) { var o = Object.assign({}, l); delete o.snap; return o; });
-    var rec = M.learn({ customer: c.name, rfqNo: meta.rfqNo, mainDrg: meta.drgNo, total: t.price, record: { status: draft ? 'In costing' : 'Quoted', date: meta.date, dueDate: $('#rfqDue').value, owner: $('#rfqOwner').value.trim(), title: meta.title, rev: meta.rev, mainFile: meta.mainFile, lot: t.lot, weight: t.wt, rm: t.rm, bop: t.bop + t.other, conv: t.conv, markup: t.markup, markupPct: t.markupPct, price: t.price, lotTotal: t.lotTotal, missing: t.missing, quoteAmend: (S.quoteDetails && S.quoteDetails.amend) || '', grades: grades, kinds: kinds, subDrawings: S.subs.filter(function (x) { return x.status === 'matched'; }).length, snapshot: { lines: snapLines, conv: num($('#rfqConv').value) || 0, meta: meta, basePrice: S.basePriceSnapshot || captureBasePrice(), quotationDetails: S.quoteDetails } },
+    var rec = M.learn({ customer: c.name, rfqNo: meta.rfqNo, mainDrg: meta.drgNo, total: t.price, record: { status: draft ? 'In costing' : 'Quoted', date: meta.date, dueDate: $('#rfqDue').value, owner: $('#rfqOwner').value.trim(), title: meta.title, rev: meta.rev, mainFile: meta.mainFile, lot: t.lot, weight: t.wt, rm: t.rm, bop: t.bop + t.other, conv: t.conv, markup: t.markup, markupPct: t.markupPct, price: t.price, lotTotal: t.lotTotal, missing: t.missing, quoteAmend: (S.quoteDetails && S.quoteDetails.amend) || '', grades: grades, kinds: kinds, subDrawings: S.subs.filter(function (x) { return x.status === 'matched'; }).length, snapshot: { lines: snapLines, conv: num($('#rfqConv').value) || 0, meta: meta, basePrice: S.basePriceSnapshot || captureBasePrice(), quotationDetails: S.quoteDetails, files: fileSnapshot() } },
       lines: S.lines.filter(function (l) { return C.rows[l.id].leaf; }).map(function (l) { return { kind: l.kind, grade: l.grade, partNo: l.partNo, desc: l.desc, thk: l.thk, rate: l.rate, unitCost: C.rows[l.id].unit }; }) });
     $('#rfqNo').value = rec.rfqNo;
+    snapshotUploads(rec);
     fillCustomerList(); customerHint();
     toast('Saved ' + rec.rfqNo + ' to the RFQ register (' + rec.status + ') and ' + c.name + '\u2019s material and price history.' + (wtFlags.length ? ' Check: ' + wtFlags.length + ' plate(s) where the BOM weight differs from L x B x T by more than 10% (' + wtFlags.slice(0, 5).map(function (l) { return l.partNo || l.desc; }).join(', ') + ').' : ''));
     if (wtFlags.length) $('#rfqStatus').textContent = 'Weight check: ' + wtFlags.map(function (l) { var calc = num(l.l) * num(l.b) * num(l.thk) * 7.85e-6; return (l.partNo || l.desc) + ' BOM ' + num(l.bomWt) + ' kg vs ' + calc.toFixed(2) + ' kg'; }).join(' · ') + '. Confirm the BOM weights or the plate sizes.';
@@ -724,11 +846,11 @@
   function restore(rec) {
     var snap = rec.snapshot; if (!snap) { toast('This RFQ was saved without its lines.'); return; }
     if (S.lines.length && !confirm('Open ' + rec.rfqNo + '? The lines on the RFQ screen will be replaced.')) return;
-    S.main = null; S.subs = []; S.xl = null; S.xlChild = null; S.restored = snap.meta || {}; S.basePriceSnapshot = snap.basePrice || null; S.quoteDetails = snap.quotationDetails || null;
+    S.main = null; S.subs = []; S.xl = null; S.xlChild = null; S.bomL1 = null; S.restored = snap.meta || {}; S.basePriceSnapshot = snap.basePrice || null; S.quoteDetails = snap.quotationDetails || null;
     S.lines = snap.lines.map(function (l) { return Object.assign({}, l); });
-    S.basePriceSnapshot = null; applyLiveRates();
+    if (snap.files) { S.restored = Object.assign({}, S.restored, { fileRef: snap.files.main || null }); S.subs = restoredSubs(snap.files); S.uploadIds = (snap.files.uploadIds || []).slice(); } else S.uploadIds = [];
     $('#rfqCustomer').value = rec.customer; $('#rfqNo').value = rec.rfqNo; $('#rfqDate').value = rec.date || ''; $('#rfqDue').value = rec.dueDate || ''; $('#rfqOwner').value = rec.owner || ''; $('#rfqLot').value = rec.lot || 1; $('#rfqConv').value = snap.conv || 0;
-    $('#rfqMainInfo').innerHTML = '<b>' + esc(S.restored.drgNo || rec.mainDrg || rec.rfqNo) + '</b>' + (S.restored.rev ? ' · Rev ' + esc(S.restored.rev) : '') + (S.restored.title ? ' · ' + esc(S.restored.title) : '') + '<br>Opened from the RFQ register (saved ' + esc(rec.savedDate || '') + '). Upload the drawings again only if they changed.';
+    $('#rfqMainInfo').innerHTML = '<b>' + esc(S.restored.drgNo || rec.mainDrg || rec.rfqNo) + '</b>' + (S.restored.rev ? ' · Rev ' + esc(S.restored.rev) : '') + (S.restored.title ? ' · ' + esc(S.restored.title) : '') + '<br>Opened from the RFQ register (saved ' + esc(rec.savedDate || '') + '). Upload the drawings again only if they changed.' + (snap.files && snap.files.main ? fileActions('main') : '');
     renderSubs(); customerHint(); suggestAll(); render(); showTab('rfqWorkflow');
   }
 
@@ -787,19 +909,6 @@
         bpDraft[key] = el.value;
         $$('#basePriceEditor .bp-rate').forEach(function (x) { if (x.dataset.bpKey === key && x !== el) x.value = el.value; });
       };
-      // Save to the server as soon as the value is committed (Tab / Enter / click away), so a refresh can never bring the old value back.
-      el.onchange = async function () {
-        var r = BASE_PRICE.rows.find(function (x) { return x.parameterName === key; });
-        try {
-          if (!r) return;
-          var display = Number(el.value);
-          if (el.value === '' || !Number.isFinite(display) || display < 0) throw Error('Enter a valid non-negative number for ' + key + '.');
-          var raw = r.unit === '%' ? Number((display / 100).toFixed(8)) : display;
-          if (raw === Number(r.rate)) { delete bpDraft[key]; return; }
-          await BASE_PRICE.update([{ parameterName: key, rate: raw }], ($('#basePriceReason').value || '').trim() || 'Updated in Masters & Price List');
-          delete bpDraft[key]; toast(key + ' saved. New quotations use this value.'); renderBasePrice(); refreshRfq();
-        } catch (e) { delete bpDraft[key]; toast(e.message); renderBasePrice(); }
-      };
     });
     $$('#basePriceEditor [data-bp-history]').forEach(function (b) { b.onclick = async function () {
       try {
@@ -821,17 +930,13 @@
         if (raw !== Number(r.rate)) updates.push({ parameterName: r.parameterName, rate: raw });
       });
       if (!updates.length) { toast('No Base Price changes to save.'); return; }
-      if (reason.length < 3) reason = 'Updated in Masters & Price List';
+      if (reason.length < 3) throw Error('Enter a reason for the pricing change (at least 3 characters).');
       await BASE_PRICE.update(updates, reason); bpDraft = {}; $('#basePriceReason').value = '';
       toast('Base Price Master saved. New quotations will use these values.'); renderBasePrice(); refreshRfq();
     } catch (e) { toast(e.message); }
   };
-  // The RM / BOP master rows that came from the Base Price Master always show its current values (also after a page refresh).
-  document.addEventListener('base-price-loaded', function () { try { if (db0Ready()) M.syncFromBasePrice(BASE_PRICE); } catch (e) { /* ignore */ } if (!$('#mastersPanel').hidden) renderMasters(); });
-  function db0Ready() { return !!(M.data() && M.data().rm); }
-  function refreshRfq() { if (S.lines.length) { applyLiveRates(); render(); } customerHint(); }
-  // Whenever the master is (re)loaded from the server (page refresh, save, export) rates on screen follow it.
-  document.addEventListener('base-price-loaded', function () { if (S.lines.length) { applyLiveRates(); render(); } });
+  document.addEventListener('base-price-loaded', function () { if (!$('#mastersPanel').hidden) renderMasters(); });
+  function refreshRfq() { if (S.lines.length) { suggestAll(); render(); } customerHint(); }
   document.addEventListener('lpp-changed', refreshRfq);
   (function () { var cb = document.getElementById('rfqUseLpp'); if (!cb) return; cb.checked = useLpp(); cb.onchange = function () { try { localStorage.setItem('rfq.useLpp', cb.checked ? '1' : '0'); } catch (e) { /* ignore */ } refreshRfq(); }; })();
   $$('[data-madd]').forEach(function (b) { b.onclick = function () { var t = b.dataset.madd, rec = t === 'customers' ? { id: M.uid(), name: 'NEW CUSTOMER', currency: 'INR', created: M.today() } : t === 'rm' ? { id: M.uid(), code: 'RM-' + (M.data().rm.length + 1), category: 'PLATE', rate: null, vehicle: 0, unit: 'Rs/kg', date: M.today() } : { id: M.uid(), code: 'BOP-' + (M.data().bop.length + 1), unit: 'pc', rate: null, date: M.today() }; M.data()[t].push(rec); M.save(); renderMasters(); }; });
@@ -848,49 +953,44 @@
     $(zone).addEventListener('drop', function (e) { var f = e.dataTransfer.files; if (f.length) handler(multi ? f : f[0]); });
     $(input).addEventListener('change', function (e) { var f = e.target.files; if (f.length) handler(multi ? f : f[0]); e.target.value = ''; });
   }
-  drop('#rfqMainDrop', '#rfqMainFile', loadMain, false);
-  drop('#rfqSubDrop', '#rfqSubFiles', addSubs, true);
+  drop('#rfqMainDrop', '#rfqMainFile', handleMainFile, false);
+  drop('#rfqSubDrop', '#rfqSubFiles', handleSubFiles, true);
+  drop('#rfqZipDrop', '#rfqZipFile', handleZip, false);
   drop('#rfqXlDrop', '#rfqXlFile', function (file) { loadExcel(file, 'main'); }, false);
   drop('#rfqChildXlDrop', '#rfqChildXlFile', function (file) { loadExcel(file, 'child'); }, false);
   $('#rfqXlTemplate').onclick = xlTemplate;
   $('#rfqCustomer').addEventListener('change', function () { var c = M.findCustomer(customer()); if (c) $('#rfqCustomer').value = c.name; customerHint(); refreshRfq(); });
   $('#rfqSearch').oninput = render; $('#rfqKindFilter').onchange = render;
   $('#rfqConv').oninput = render; $('#rfqLot').oninput = render;
-  $('#rfqRecalc').onclick = function () { captureBasePrice(); applyLiveRates(); render(); toast('Latest Base Price Master rates applied. Manually entered values are kept.'); };
-  $('#rfqAddLine').onclick = function () {
-    $('#manualPartNo').value = ''; $('#manualPartDrawing').value = ''; $('#manualPartDesc').value = ''; $('#manualPartQty').value = '1'; $('#manualPartError').textContent = '';
-    $('#manualPartDialog').showModal(); $('#manualPartNo').focus();
-  };
-  $('#manualPartCancel').onclick = function () { $('#manualPartDialog').close(); };
-  $('#manualPartAdd').onclick = function () {
-    var partNo = $('#manualPartNo').value.trim(), description = $('#manualPartDesc').value.trim(), drawingNo = $('#manualPartDrawing').value.trim(), quantity = Number($('#manualPartQty').value);
-    if (!partNo) { $('#manualPartError').textContent = 'Enter a part number.'; $('#manualPartNo').focus(); return; }
-    if (!Number.isFinite(quantity) || quantity <= 0) { $('#manualPartError').textContent = 'Enter a quantity greater than zero.'; $('#manualPartQty').focus(); return; }
-    var inferred = P.toLine({ partNo: partNo, desc: description, qty: quantity });
-    var line = newLine({ sno: '', partNo: partNo, desc: description, qty: quantity, type: inferred.type || 'OTHER', thk: inferred.thk || null, l: inferred.l || null, b: inferred.b || null, tubeLg: inferred.tubeLg || null, manualDrawingNo: drawingNo, src: 'manual' });
-    S.lines.push(line); suggest(line); $('#rfqSearch').value = ''; $('#rfqKindFilter').value = ''; $('#manualPartDialog').close(); render(); renderSubs();
-    var input = $$('#rfqTable [data-f="partNo"]').find(function (el) { return el.dataset.id === line.id; }); if (input) { input.focus(); input.select(); }
-    toast('Part added to ' + (isBomPart(line) ? 'BOM.' : 'bought-outs.'));
-  };
+  $('#rfqRecalc').onclick = function () { captureBasePrice(); S.lines.forEach(function (l) { if (l.gradeSrc === 'suggested') l.gradeSrc = ''; if (l.rateSrc === 'suggested') l.rateSrc = ''; }); suggestAll(); render(); toast('Latest Base Price Master rates applied. Manually entered values are kept.'); };
+  $('#rfqAddLine').onclick = function () { S.lines.push(newLine({ sno: S.lines.filter(function (l) { return !l.parentId; }).length + 1 })); suggestAll(); render(); };
   var quoteFields = {
     customerName:'qdCustomer', address:'qdAddress', city:'qdCity', state:'qdState', pin:'qdPin', country:'qdCountry',
     contact:'qdContact', phone:'qdPhone', email:'qdEmail', gstin:'qdGstin', number:'qdNumber', date:'qdDate',
     validTill:'qdValidity', project:'qdProject', subject:'qdSubject', enquiry:'qdEnquiry', priceBasis:'qdBasis',
     currency:'qdCurrency', fixtureCharge:'qdFixture', payment:'qdPayment', delivery:'qdDelivery', finish:'qdFinish',
-    material:'qdMaterial', exclusions:'qdExclusions', packing:'qdPacking', transport:'qdTransport', remarks:'qdRemarks'
+    material:'qdMaterial', exclusions:'qdExclusions', packing:'qdPacking', transport:'qdTransport', remarks:'qdRemarks',
+    amend:'qdAmend', amendReason:'qdAmendReason', branch:'qdBranch'
   };
   function nextQuoteNumber() {
     var d = M.today().replace(/-/g, ''), records = M.data().rfqs;
     return 'RFQ-' + d + '-' + String(records.length + 1).padStart(3, '0');
   }
   function openQuoteDetails() {
+    var d = S.quoteDetails || {};
+    Object.keys(quoteFields).forEach(function (k) { var el = $('#' + quoteFields[k]); el.value = d[k] == null ? '' : d[k]; });
+    $('#qdCustomer').value = d.customerName || customer();
+    $('#qdNumber').value = d.number || $('#rfqNo').value.trim() || nextQuoteNumber();
+    $('#qdDate').value = d.date || $('#rfqDate').value || M.today();
     var meta = S.main && S.main.parsed.meta || S.restored || {};
-    Object.keys(quoteFields).forEach(function (k) { $('#' + quoteFields[k]).value = ''; });
-    $('#qdNumber').value = nextQuoteNumber(); $('#qdDate').value = M.today();
-    $('#qdProject').value = meta.title || meta.drgNo || ''; $('#qdSubject').value = meta.title || '';
-    $('#qdCurrency').value = 'INR'; $('#qdError').textContent = '';
-    $('#qdCustomer').classList.remove('invalid'); $('#qdAddress').classList.remove('invalid'); $('#qdEmail').classList.remove('invalid');
-    S.quoteDetails = null; $('#quoteDetailsDialog').showModal();
+    $('#qdProject').value = d.project || meta.title || '';
+    $('#qdSubject').value = d.subject || meta.title || '';
+    $('#qdCurrency').value = d.currency || 'INR';
+    $('#qdAmend').value = d.amend || 'R00';
+    var lastBranch = ''; try { lastBranch = localStorage.getItem('rfq.branch') || ''; } catch (e) { /* ignore */ }
+    fillBranches($('#qdBranch'), d.branch || lastBranch);
+    $('#qdError').textContent = '';
+    $('#quoteDetailsDialog').showModal();
   }
   function collectQuoteDetails() {
     var d = {}; Object.keys(quoteFields).forEach(function (k) { d[k] = $('#' + quoteFields[k]).value.trim(); });
@@ -898,7 +998,11 @@
     d.validityText = d.validTill;
     return d;
   }
+  function amendNo(a) { var n = parseInt(String(a || 'R00').replace(/\D/g, ''), 10); return isFinite(n) ? n : 0; }
+  function amendLabel(n) { return 'R' + String(n).padStart(2, '0'); }
+  function quoteHistory() { return (S.quoteDetails && S.quoteDetails.history) || []; }
   function applyQuoteDetails(d) {
+    d.amend = d.amend || 'R00'; d.history = quoteHistory();
     S.quoteDetails = d; $('#rfqCustomer').value = d.customerName; $('#rfqNo').value = d.number; $('#rfqDate').value = d.date;
     customerHint();
   }
@@ -938,33 +1042,28 @@
       $('#quotePreviewBody').innerHTML = '<div class=\"scroll\"><table><tbody>'+terms.map(function (x) { return '<tr><th>'+esc(x[0])+'</th><td colspan=\"3\">'+esc(x[1] || '')+'</td></tr>'; }).join('')+'</tbody></table><table><thead><tr><th>Part number</th><th>Description</th><th>Qty</th><th>Wt/No (kg)</th></tr></thead><tbody>'+rows+'</tbody></table></div><p class=\"note\">Pricing uses the existing RFQ calculation and saved Base Price Master values. Additional operation costs that require uncollected measurements are not added.</p><p><b>Calculated price / set:</b> Rs '+esc(fmt(t.price,0))+' &nbsp; <b>Lot:</b> '+esc(t.lot)+' &nbsp; <b>Lot amount:</b> Rs '+esc(fmt(t.lotTotal,0))+'</p><p><b>One-time fixture charge:</b> '+(d.fixtureCharge ? 'Rs '+esc(fmt(Number(d.fixtureCharge),0)) : 'Not specified')+'</p><p class=\"note\">Payment: '+esc(d.payment)+' · Delivery: '+esc(d.delivery)+' · Finish: '+esc(d.finish)+' · Material: '+esc(d.material)+' · Exclusions: '+esc(d.exclusions)+'</p>';
       $('#quotePreviewIssues').innerHTML = quoteIssueMarkup(report);
       $('#qpDownload').disabled = !report.ready;
+      renderAmend(t);
       $('#quoteDetailsDialog').close(); $('#quotePreviewDialog').showModal();
     } catch (e) { $('#qdError').textContent = e.message; }
   }
-  // The quote preview mirrors the same consolidated assembly summary used by
-  // both quotation sheets. Component detail remains on the assembly working sheet.
-  function showQuotePreview(requireMandatory) {
-    var d = collectQuoteDetails();
-    $('#qdCustomer').classList.toggle('invalid', !!requireMandatory && !d.customerName);
-    $('#qdAddress').classList.toggle('invalid', !!requireMandatory && !d.address);
-    if (requireMandatory && !d.customerName) { $('#qdCustomer').focus(); $('#qdError').textContent = 'Enter the customer / company name.'; return; }
-    if (requireMandatory && !d.address) { $('#qdAddress').focus(); $('#qdError').textContent = 'Enter the customer address.'; return; }
-    if (requireMandatory && !d.number) { $('#qdNumber').focus(); $('#qdError').textContent = 'Enter the quotation number.'; return; }
-    if (requireMandatory && !d.date) { $('#qdDate').focus(); $('#qdError').textContent = 'Enter the quotation date.'; return; }
-    var emailInvalid = !!($('#qdEmail').value && $('#qdEmail').validity.typeMismatch);
-    if (emailInvalid) { $('#qdEmail').classList.add('invalid'); if (requireMandatory) { $('#qdEmail').focus(); $('#qdError').textContent = 'Enter a valid email address or leave it blank.'; return; } }
-    else $('#qdEmail').classList.remove('invalid');
-    $('#qdError').textContent = ''; applyQuoteDetails(d);
-    var orderQty = Math.max(1, Number($('#rfqLot').value) || 1), ca = BASE_PRICE.getValue('R_CA');
-    var report = RFQ_QUOTE_OUTPUT.diagnose({ state:S, details:d, customerQty:orderQty, ca:ca }), a = report.summary;
-    var customerLines = [['Customer',d.customerName],['Address',[d.address,d.city,d.state,d.pin,d.country].filter(Boolean).join(', ')],['Contact',[d.contact,d.phone,d.email].filter(Boolean).join(' · ')],['Quotation No.',d.number],['Date',d.date],['Project',d.project],['Subject',d.subject]];
-    var needsDetails = !d.customerName || !d.address || !d.number || !d.date || emailInvalid;
-    var assemblyTable = a ? '<h3 class="sub-h">Consolidated assembly</h3><div class="scroll"><table><thead><tr><th>Drawing No.</th><th>Description</th><th>Drawing Wt / No. (kg)</th><th>Working Wt / No. (kg)</th><th>Qty</th><th>Total Drawing Wt (kg)</th><th>Total Working Wt (kg)</th></tr></thead><tbody><tr><td>' + esc(a.drawingNo) + '</td><td>' + esc(a.partName) + '</td><td class="n">' + esc(a.drawingWeight == null ? '' : fmt(a.drawingWeight,2)) + '</td><td class="n">' + esc(a.workingWeight == null ? 'Incomplete' : fmt(a.workingWeight,2)) + '</td><td class="n">' + esc(a.customerQty) + '</td><td class="n">' + esc(a.totalOrderWeight == null ? '' : fmt(a.totalOrderWeight,2)) + '</td><td class="n">' + esc(a.totalWorkingWeight == null ? 'Incomplete' : fmt(a.totalWorkingWeight,2)) + '</td></tr></tbody></table></div><p><b>Cutting allowance:</b> ' + esc(Number.isFinite(ca) ? fmt(ca,2) + ' mm (Masters &amp; Price List, R_CA)' : 'Unavailable') + '</p>' + (a.missingRmWeight && a.missingRmWeight.length ? '<p class="note">Working weight is incomplete because RM dimensions could not be read for: ' + esc(a.missingRmWeight.join(', ')) + '. Review the component dimensions in the detailed BOM.</p>' : '') + '<p><b>Separate detailed lists:</b> ' + esc(a.componentCount) + ' BOM parts · ' + esc(a.boughtOutCount) + ' bought-outs</p><p class="note">Cost and price calculations are not included in this quotation yet.</p>' : '';
-    var issues = report.errors || [];
-    $('#quotePreviewBody').innerHTML = '<h3 class="sub-h">Customer details</h3><div class="scroll"><table><tbody>' + customerLines.map(function (x) { return '<tr><th>' + esc(x[0]) + '</th><td>' + esc(x[1] || '') + '</td></tr>'; }).join('') + '</tbody></table></div>' + assemblyTable;
-    $('#quotePreviewIssues').textContent = issues.length ? issues.join(' ') : emailInvalid ? 'Enter a valid email address or leave the field blank.' : needsDetails ? 'Complete customer name, address, quotation number and date to enable the download.' : 'Review the consolidated assembly and download the workbook.';
-    $('#qpDownload').disabled = !report.ready || needsDetails; $('#quoteDetailsDialog').close(); $('#quotePreviewDialog').showModal();
+  function renderAmend(t) {
+    var d = S.quoteDetails || {}, h = quoteHistory(), cur = d.amend || 'R00', issued = h.filter(function (x) { return x.amend === cur; })[0];
+    $('#qpAmendTag').textContent = (d.number || '') + ' · Amendment ' + cur;
+    $('#qpAmendNext').textContent = amendLabel(Math.max(amendNo(cur), h.reduce(function (m, x) { return Math.max(m, amendNo(x.amend)); }, -1)) + 1);
+    $('#qpAmend').textContent = 'Regenerate as amendment ' + $('#qpAmendNext').textContent;
+    var warn = '';
+    if (issued) warn = Math.round(issued.lotTotal) !== Math.round(t.lotTotal) ? '<p class="status err"><b>' + cur + ' was already issued</b> on ' + esc(issued.date) + ' at Rs ' + Math.round(issued.lotTotal).toLocaleString('en-IN') + '; the price is now Rs ' + Math.round(t.lotTotal).toLocaleString('en-IN') + '. Use <b>Regenerate as amendment</b> to issue the change with a new amendment number.</p>' : '<p class="note">' + cur + ' was issued on ' + esc(issued.date) + ' - downloading again gives the same amendment.</p>';
+    $('#qpHistory').innerHTML = (h.length ? '<table class="amend-hist"><thead><tr><th>Amendment</th><th>Issued</th><th>By</th><th class="n">Price / set</th><th class="n">Lot total</th><th>Reason</th></tr></thead><tbody>' + h.slice().sort(function (a, b) { return amendNo(a.amend) - amendNo(b.amend); }).map(function (x) { return '<tr' + (x.amend === cur ? ' class="cur"' : '') + '><td><b>' + esc(x.amend) + '</b></td><td>' + esc(x.date) + '</td><td>' + esc(x.by || '') + '</td><td class="n">' + Math.round(x.price || 0).toLocaleString('en-IN') + '</td><td class="n">' + Math.round(x.lotTotal || 0).toLocaleString('en-IN') + '</td><td>' + esc(x.reason || (x.amend === 'R00' ? 'original issue' : '')) + '</td></tr>'; }).join('') + '</tbody></table>' : '') + warn;
   }
+  $('#qpAmend').onclick = function () { $('#qpAmendBox').hidden = false; $('#qpAmendReason').value = ''; $('#qpAmendReason').focus(); };
+  $('#qpAmendCancel').onclick = function () { $('#qpAmendBox').hidden = true; };
+  $('#qpAmendGo').onclick = function () {
+    var why = $('#qpAmendReason').value.trim(); if (!why) { $('#qpAmendReason').focus(); $('#qpAmendReason').classList.add('invalid'); return; }
+    $('#qpAmendReason').classList.remove('invalid');
+    $('#qdAmend').value = $('#qpAmendNext').textContent; $('#qdAmendReason').value = why;
+    $('#qpAmendBox').hidden = true; showQuotePreview(true);
+    toast('Amendment ' + $('#qdAmend').value + ' prepared - download to issue it.');
+  };
   $('#rfqExport').onclick = openQuoteDetails;
   $('#qdCancel').onclick = function () { $('#quoteDetailsDialog').close(); };
   $('#qdPreview').onclick = function () { showQuotePreview(false); };
@@ -976,17 +1075,23 @@
       if (rec) { $('#quoteDetailsDialog').close(); toast('Quotation details saved as draft ' + rec.rfqNo + '.'); }
     } catch (e) { $('#qdError').textContent = e.message; }
   };
-  $('#qpEdit').onclick = function () { $('#quotePreviewDialog').close(); $('#quoteDetailsDialog').showModal(); };
-  $('#qpRegenerate').onclick = function () { showQuotePreview(); };
+  $('#qpEdit').onclick = function () { $('#quotePreviewDialog').close(); openQuoteDetails(); };
+  $('#qpRegenerate').onclick = function () { showQuotePreview(false); };
   $('#qpDownload').onclick = async function () {
     try {
-      // Fetch the latest Masters & Price List from the server so the workbook uses any value changed since the page was opened.
-      await BASE_PRICE.reload(); captureBasePrice(); applyLiveRates(); render();
-      var blob = await RFQ_QUOTE_OUTPUT.build({ state:S, details:Object.assign({}, S.quoteDetails, { generatedBy:(M.me()||{}).name||'' }), customerQty:Math.max(1, Number($('#rfqLot').value) || 1), ca:BASE_PRICE.getValue('R_CA') });
-      var d = S.quoteDetails || {}, safe = String((d.customerName || 'Customer') + '_' + (d.number || 'Quotation')).replace(/[^A-Za-z0-9._-]+/g,'_').replace(/^_+|_+$/g,'');
-      download(blob, 'Quotation_' + safe + '.xlsx'); $('#quotePreviewDialog').close();
+      var blob = await RFQ_QUOTE_OUTPUT.build({ state:S, details:Object.assign({},S.quoteDetails,{generatedBy:(M.me()||{}).name||''}), computed:compute(), basePrice:BASE_PRICE });
+      var qd = S.quoteDetails, safe = (qd.customerName+'_'+qd.number+'_'+(qd.amend || 'R00')).replace(/[^A-Za-z0-9._-]+/g,'_').replace(/^_+|_+$/g,'');
+      // every generated BOM document gets the next number of its branch series and is stored with that number
+      var docName = 'Quotation_'+safe+'.xlsx', doc = await issueBomDoc(blob, docName, qd, S.main && S.main.parsed.meta || S.restored || {});
+      try { localStorage.setItem('rfq.branch', doc.branch); } catch (e2) { /* ignore */ }
+      download(blob, doc.docNo.replace(/\//g, '-') + '_' + docName);
+      var tt = compute().totals, entry = { amend: qd.amend || 'R00', date: M.today(), at: new Date().toISOString(), by: (M.me() || {}).name || (M.me() || {}).username || '', price: tt.price, lotTotal: tt.lotTotal, lot: tt.lot, reason: qd.amend && qd.amend !== 'R00' ? qd.amendReason || '' : 'original issue', docNo: doc.docNo, branch: doc.branch };
+      toast('BOM document ' + doc.docNo + ' issued' + (doc.local ? ' (browser-only mode: numbered here, not stored on a server).' : ' and stored under ' + doc.branch + ' / ' + doc.fy + '.'));
+      qd.history = (qd.history || []).filter(function (x) { return x.amend !== entry.amend; }).concat([entry]);
+      saveHistory(false); $('#quotePreviewDialog').close();
     } catch (e) {
-      $('#quotePreviewIssues').textContent = e.message;
+      var report = e.report;
+      $('#quotePreviewIssues').innerHTML = report ? quoteIssueMarkup(report) : '<p class="status err">' + esc(e.message) + '</p>';
       $('#qpDownload').disabled = true;
     }
   };
@@ -1023,17 +1128,17 @@
     syncBadge(st);
     if (st && st.shared && !$('#rfqOwner').value) $('#rfqOwner').value = st.user;
     customerHint();
-    return BASE_PRICE.ready.then(function () { if (!S.basePriceSnapshot) captureBasePrice(); if (M.seedFromTemplate(BASE_PRICE)) fillCustomerList(); M.syncFromBasePrice(BASE_PRICE); if (!$('#mastersPanel').hidden) renderMasters(); render(); });
+    return BASE_PRICE.ready.then(function () { if (!S.basePriceSnapshot) captureBasePrice(); if (M.seedFromTemplate(BASE_PRICE)) fillCustomerList(); render(); });
   }).catch(function (err) { render(); if (BASE_PRICE.rows.length !== 38) { $('#rfqStatus').textContent = 'Base Price Master could not be loaded: ' + err.message; $('#rfqExport').disabled = true; } });
   var start = (location.hash || '').slice(1);
   function reset() {
     if (S.lines.length && !confirm('Start a new RFQ? Unsaved lines on the RFQ screen will be cleared.')) return;
-    S.main = null; S.subs = []; S.xl = null; S.xlChild = null; S.lines = []; S.restored = null; S.quoteDetails = null; S.basePriceSnapshot = captureBasePrice();
+    S.main = null; S.subs = []; S.xl = null; S.xlChild = null; S.bomL1 = null; S.lines = []; S.restored = null; S.quoteDetails = null; S.basePriceSnapshot = captureBasePrice(); S.uploadIds = [];
     ['#rfqCustomer', '#rfqNo', '#rfqDue', '#rfqOwner'].forEach(function (k) { $(k).value = ''; });
     $('#rfqDate').value = M.today(); $('#rfqLot').value = 1; $('#rfqConv').value = 0; if (M.currentUser()) $('#rfqOwner').value = M.currentUser();
     $('#rfqMainInfo').textContent = 'No main drawing loaded.'; $('#rfqXlInfo').textContent = 'No Excel loaded.';
     customerHint(); renderSubs(); render(); showTab('rfqWorkflow');
   }
-  window.RFQ_APP = { state: S, render: render, compute: compute, restore: restore, reset: reset, showTab: showTab, save: saveHistory, toast: toast, meta: rfqMeta };
+  window.RFQ_APP = { state: S, render: render, compute: compute, edit: applyEdit, addLine: addLine, deleteLine: deleteLine, byId: byId, restore: restore, reset: reset, showTab: showTab, save: saveHistory, toast: toast, meta: rfqMeta };
   showTab(['rfqDashboard', 'trackerPanel', 'rfqWorkflow', 'iisPanel', 'mastersPanel', 'usersPanel'].indexOf(start) >= 0 ? start : 'rfqDashboard');
 })();
