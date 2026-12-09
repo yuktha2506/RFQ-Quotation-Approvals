@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RFQ &amp; Quotation Approvals · Micro Tech CNC Group</title>
 <link rel="icon" href="css/logo.png">
-<link rel="stylesheet" href="css/app.css?v=2026.12.07-1">
+<link rel="stylesheet" href="css/app.css?v=2026.12.09-2">
 <script src="js/theme.js?v=2026.12.04-2"></script>
 </head>
 <body>
@@ -109,7 +109,10 @@
       </div>
     </div>
     <div class="bd rfq-zip">
-      <label class="drop bulk-drop zip-drop" id="rfqZipDrop" for="rfqZipFile"><div><div class="big">Upload all drawings as one ZIP</div><div class="sub">Master drawing and child drawings together. Name each PDF with its part number (e.g. HT45-BEAK-BPLT-1.pdf). The master is found from its BOM; each child drawing updates its own BOM line.</div></div><span class="btn">Choose ZIP file</span><input type="file" id="rfqZipFile" accept=".zip,application/zip,application/x-zip-compressed"></label>
+      <label class="drop bulk-drop zip-drop" id="rfqZipDrop" for="rfqZipFile"><div><div class="big">Upload all drawings as one ZIP</div><div class="sub">Use <b>Main Drawing</b> for the assembly PDFs or assembly folders and <b>Sub Drawing</b> for the child PDFs and DXFs. Name each assembly folder and drawing with its part number.</div></div><span class="btn">Choose ZIP file</span><input type="file" id="rfqZipFile" accept=".zip,application/zip,application/x-zip-compressed"></label>
+      <div class="sp-row" id="rfqSpRow"><label for="rfqSpUrl"><b>Or analyse a SharePoint link</b><span class="note">Folder (sub-folders included), sharing link, or a link to a ZIP in SharePoint / OneDrive.</span></label><div class="sp-in"><input id="rfqSpUrl" type="url" inputmode="url" autocomplete="off" placeholder="https://company.sharepoint.com/sites/…/Shared Documents/RFQ 2291"><button class="btn" type="button" id="rfqSpGo">Analyse link</button><button class="btn ghost" type="button" data-spopen title="Microsoft app registration used to read SharePoint">⚙ SharePoint settings</button></div><span id="spState" class="sp-state"></span><span class="note sp-off">SharePoint links work when the site runs on the shared server.</span></div>
+      <div id="rfqSetProg" class="setprog" hidden aria-live="polite"></div>
+      <details id="rfqSetsBox" class="sets-box" hidden><summary>Drawing sets on the server <span id="rfqSetsCount"></span></summary><div id="rfqSets" class="bulk-list"></div></details>
     </div>
     <div class="bd rfq-grid">
       <section><h2>Main drawing (PDF or CAD)</h2>
@@ -208,6 +211,10 @@
     </div>
     <div class="hd"><h2>Users</h2><span class="note" id="usersCount"></span></div>
     <div class="bd scroll" id="usersTable"></div>
+    <div class="bd sp-admin" id="spAdmin">
+      <h2>SharePoint connection (for drawing links)</h2>
+      <p class="note"><span id="spAdminState">Checking…</span> <button class="btn ghost sm" type="button" data-spopen>SharePoint settings</button></p>
+    </div>
   </section>
 </main>
 </div>
@@ -250,6 +257,34 @@
     <div class="export"><button class="btn ghost" id="qpEdit" type="button">Edit Customer Details</button><button class="btn ghost" id="qpRegenerate" type="button">Regenerate (same amendment)</button><button class="btn ghost" id="qpAmend" type="button">Regenerate as amendment</button><button class="btn" id="qpDownload" type="button" disabled>Download Excel Quotation</button></div>
   </div>
 </dialog>
+<dialog id="spDialog" class="dlg sp-dialog" aria-labelledby="spTitle">
+  <form id="spForm" autocomplete="off">
+    <h2 id="spTitle">SharePoint settings</h2>
+    <p class="sp-now" id="spNow"></p>
+    <div id="spEdit">
+      <p class="note">The server reads SharePoint with a Microsoft app registration that your Microsoft 365 administrator creates once (steps below). Paste its three values here. The secret is kept only on the server and is never shown again.</p>
+      <div class="fields tight">
+        <div class="fld"><label for="spTenant">Directory (tenant) ID</label><input id="spTenant" class="mono" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autocomplete="off" spellcheck="false"><span class="hint">Entra ID → App registrations → your app → Overview</span></div>
+        <div class="fld"><label for="spClient">Application (client) ID</label><input id="spClient" class="mono" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autocomplete="off" spellcheck="false"><span class="hint">Same Overview page</span></div>
+        <div class="fld"><label for="spSecret">Client secret value</label><div class="sp-pw"><input id="spSecret" type="password" autocomplete="new-password" placeholder="not set" spellcheck="false"><button class="btn ghost sm" type="button" id="spShow">Show</button></div><span class="hint">Certificates &amp; secrets → the <b>Value</b> column (not the Secret ID)</span></div>
+        <div class="fld"><label for="spHosts">Other SharePoint host names (optional)</label><input id="spHosts" placeholder="only if not *.sharepoint.com" spellcheck="false"></div>
+        <div class="fld sp-wide"><label for="spTestUrl">Test with a folder link (optional)</label><input id="spTestUrl" type="url" placeholder="https://company.sharepoint.com/sites/…/Shared Documents/Drawings" spellcheck="false"><span class="hint">Checks that this exact folder can be opened and counts its PDF / DXF files.</span></div>
+      </div>
+      <details class="sp-help"><summary>How IT creates the app registration (about 10 minutes)</summary>
+        <ol>
+          <li>Sign in to <b>entra.microsoft.com</b> as a Microsoft 365 administrator.</li>
+          <li><b>Applications → App registrations → New registration</b>. Name: <i>RFQ Drawing Reader</i>; <i>Accounts in this organizational directory only</i>; no Redirect URI. <b>Register</b>.</li>
+          <li>On <b>Overview</b>, copy <b>Application (client) ID</b> and <b>Directory (tenant) ID</b> into the boxes above.</li>
+          <li><b>API permissions → Add a permission → Microsoft Graph → Application permissions</b> → tick <b>Sites.Read.All</b> → <b>Add permissions</b>, then <b>Grant admin consent</b> (status turns green).<br><small>Only selected sites? Use <b>Sites.Selected</b> instead and give the app read access to the engineering site(s).</small></li>
+          <li><b>Certificates &amp; secrets → New client secret</b> (e.g. 24 months) → copy the <b>Value</b> at once into the secret box above. Note the expiry date: a new secret must be entered here before it runs out.</li>
+          <li>The RFQ server needs HTTPS access to login.microsoftonline.com, graph.microsoft.com and *.sharepoint.com. Behind a proxy, set it in <code>start-shared.cmd</code> and restart the service.</li>
+        </ol>
+      </details>
+    </div>
+    <p class="note" id="spStatus" aria-live="polite"></p>
+    <div class="export"><button class="btn" type="submit" id="spSave">Save &amp; test</button><button class="btn ghost" type="button" id="spTest">Test connection</button><button class="btn ghost" type="button" id="spClear">Remove connection</button><button class="btn ghost" type="button" id="spClose">Close</button></div>
+  </form>
+</dialog>
 <dialog id="dupDialog" class="dlg" aria-labelledby="dupTitle">
   <h2 id="dupTitle">Already uploaded</h2>
   <div id="dupBody"></div>
@@ -282,21 +317,23 @@
 
 <script src="vendor/pdf.min.js?v=2026.12.04-12"></script>
 <script src="vendor/exceljs.min.js?v=2026.12.04-12"></script>
-<script src="js/core.js?v=2026.12.04-12"></script>
-<script src="js/pricing.js?v=2026.12.04-12"></script>
+<script src="js/core.js?v=2026.12.08-4"></script>
+<script src="js/pricing.js?v=2026.12.08-8"></script>
 <script src="js/pricing-evidence.js?v=2026.12.04-13"></script>
-<script src="js/rfq-parse.js?v=2026.12.04-13"></script>
+<script src="js/rfq-parse.js?v=2026.12.08-6"></script>
 <script src="js/drawing-extract.js?v=2026.12.04-23"></script>
-<script src="js/rfq-masters.js?v=2026.12.07-1"></script>
-<script src="js/rfq-files.js?v=2026.12.07-1"></script>
+<script src="js/rfq-masters.js?v=2026.12.08-8"></script>
+<script src="js/rfq-files.js?v=2026.12.09-1"></script>
 <script src="js/lpp.js?v=2026.12.05-2"></script>
-<script src="js/bom-format.js?v=2026.12.05-10"></script>
-<script src="js/rfq.js?v=2026.12.07-1"></script>
+<script src="js/bom-format.js?v=2026.12.09-zip"></script>
+<script src="js/drawset-layout.js?v=2026.12.09-1"></script>
+<script src="js/rfq.js?v=2026.12.09-assemblies"></script>
 <script src="js/rfq-dashboard.js?v=2026.12.05-9"></script>
 <script src="js/company-config.js?v=2026.12.04-12"></script>
-<script src="js/quotation-output.js?v=2026.12.07-1"></script>
+<script src="js/quotation-output.js?v=2026.12.08-8"></script>
 <script src="js/iis.js?v=2026.12.05-1"></script>
 <script src="js/tracker.js?v=2026.12.05-8"></script>
 <script src="js/auth.js?v=2026.12.04-12"></script>
+<script src="js/drawset-admin.js?v=2026.12.09-3"></script>
 </body>
 </html>
