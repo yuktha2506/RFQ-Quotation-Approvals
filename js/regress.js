@@ -138,3 +138,4 @@ console.log('all', n, 'checks passed');
   assert.strictEqual(PS.findGrade('M12 GR 8.8 HEX NUT'), 'GR 8.8');
   assert.strictEqual(PS.findGrade('C 20'), 'C 20');
   n += 3;
+}
