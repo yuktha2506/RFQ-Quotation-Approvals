@@ -100,6 +100,48 @@ var DRAWSET_LAYOUT = (function () {
     });
     return roots;
   }
-  return { classify: classify, assemblyPlan: assemblyPlan, part: part };
+  function worksheetGroups(state) {
+    var mains = state.setMains || [];
+    if (mains.length < 2) return [];
+    var groups = mains.map(function (drawing) { return { drawing: drawing, lines: [], references: [] }; });
+    var byDrawing = new Map(), byPart = new Map(), children = new Map();
+    groups.forEach(function (group) {
+      var ref = group.drawing.ref;
+      if (ref && ref.n != null) byDrawing.set(ref.n, group);
+      byPart.set(part(group.drawing.partNo).key, group);
+    });
+    state.lines.forEach(function (line) {
+      var parent = line.parentId || null;
+      if (!children.has(parent)) children.set(parent, []);
+      children.get(parent).push(line);
+    });
+    var other = { drawing: { partNo: 'Other BOM lines' }, lines: [], references: [] };
+    function add(line, group, level) {
+      var own = line.mainAssembly && (byDrawing.get(line.mainDrawingId) || byPart.get(part(line.partNo).key));
+      if (own && own !== group) {
+        if (group !== other) group.references.push({ line: line, group: own });
+        if (own.lines.length) return;
+        group = own;
+        level = 0;
+        group.lines.push(Object.assign({}, line, { parentId: null, level: 0, qty: 1 }));
+      } else group.lines.push(Object.assign({}, line, { level: level }));
+      (children.get(line.id) || []).forEach(function (child) { add(child, group, level + 1); });
+    }
+    (children.get(null) || []).forEach(function (line) { add(line, other, 0); });
+    if (other.lines.length) groups.push(other);
+    return groups;
+  }
+  function sheetName(used, partNo, prefix) {
+    var base = ((prefix || '') + partNo).replace(/[\\/:*?\[\]]/g, '-').trim().replace(/^'+|'+$/g, '') || 'BOM';
+    if (/^history$/i.test(base)) base += ' BOM';
+    var name = base.slice(0, 31).replace(/'+$/, '');
+    for (var i = 2; used.has(name.toUpperCase()); i++) {
+      var suffix = ' (' + i + ')';
+      name = base.slice(0, 31 - suffix.length) + suffix;
+    }
+    used.add(name.toUpperCase());
+    return name;
+  }
+  return { classify: classify, assemblyPlan: assemblyPlan, part: part, worksheetGroups: worksheetGroups, sheetName: sheetName };
 })();
 if (typeof module !== 'undefined') module.exports = DRAWSET_LAYOUT;
