@@ -52,7 +52,7 @@ Open a screen directly with `index.html#rfqDashboard`, `#rfqWorkflow`, `#masters
 |---|---|
 | Administrator | Everything: users and roles, master rates, approve any amount (including their own) |
 | Approver | Approve or reject quotations up to their **approval limit** (blank = no limit); change RM / BOP rates. Cannot approve their own request |
-| Estimator | Create and cost RFQs, add customers, send for approval, mark approved quotations as submitted. Cannot change master rates |
+| Estimator | Create and cost RFQs, add customers, edit Base Price parameters and existing RM and BOP master records, send for approval, mark approved quotations as submitted |
 | Viewer | Read-only: dashboard, register, masters |
 
 Every rule is enforced on the server. The screen also hides what a role cannot use.
@@ -607,9 +607,9 @@ REMARK.
 
 ## Base Price Master
 
-The secure server initializes `data.basePrice` once from `templates/base-price-master-defaults.json`, whose 38 entries were taken only from the `0 BASE PRICE MASTER` worksheet. The shared JSON database is the operational source after that first seed; application startup does not replace saved values. Administrators and users granted `base_price_master_edit` can edit rates from **Masters & price list**. Every change requires a reason and is stored in `data.basePriceHistory` with user, timestamp and version. Ordinary `/api/sync` writes cannot modify the Base Price Master.
+The server seeds the 38 Base Price parameters once from `templates/base-price-master-defaults.json`. Administrators, estimators, and users granted `base_price_master_edit` can edit the shared values from **Masters & price list**. Enter a reason and select **Save changes**. The server records each change with the user, timestamp, reason and version.
 
-New RFQs capture a Base Price version and values. Saved RFQ snapshots retain them; opening an older draft does not adopt new values automatically. Use **Re-apply suggestions** to explicitly recalculate a draft with the latest Base Price Master. The existing formula currently consumes raw material basic rates plus vehicle, cutting allowance, scrap rate/recovery, ICC, credit, overhead, profit, packing and exchange rate. Other source parameters remain available in the master but are not automatically charged because the current RFQ engine does not define formulas for them.
+RFQ snapshots record the Base Price version and values used when saving. Each quotation download retrieves the latest saved values from the server, including when the RFQ was opened before a pricing change. Material-specific master overrides and manually entered quotation line rates take precedence over the Base Price defaults. Yellow workbook inputs remain for manual entry.
 
 ## Customer quotation workbook output
 
@@ -618,3 +618,29 @@ The new **Generate Quotation** workflow collects per-quotation customer, enquiry
 Final download uses the existing RFQ costing formula and the saved values from the 38-row Base Price Master. It does not require extra names found only in the HAILSTONE reference workbook, nor import those rates. It does not add separate cutting, welding, machining, primer, bending, rolling or fixture calculations that the current RFQ workflow does not support. The quotation preview and `2 MAIN` remarks identify that scope; the existing RFQ engine continues to block lines that lack a usable rate or weight.
 
 Values shown only in the reference workbook remain excluded from the Base Price Master and quotation calculations. Matching Base Price Master parameters are used exactly as saved.
+
+## Drawing sets: 1,000+ drawings from a ZIP or a SharePoint link (2026-12-09)
+
+**Why it changed.** The earlier ZIP upload unpacked and read every PDF inside the browser (twice), then uploaded each PDF separately, and redrew the child list after every file. Around 600 drawings the browser ran out of memory/time, and IIS also refused requests over about 30 MB.
+
+**How it works now (shared server).**
+1. *Upload all drawings as one ZIP* sends the ZIP in segments of up to 8 MB. Interrupted requests resume from the last saved byte. If automatic retries are exhausted, **Resume upload** continues the transfer while the page is open. The server queues the ZIP after receiving the advertised file size, then unpacks it and analyses the drawings in separate processes. The server adjusts concurrency based on the remaining drawings, file sizes and available memory, then releases the workers when analysis finishes.
+2. Or paste a **SharePoint / OneDrive link** (folder incl. sub-folders, sharing link, or a link to a ZIP) and press **Analyse link**. The server lists the folder through Microsoft Graph, downloads the files (6 at a time, with retry when Microsoft throttles) and analyses them the same way.
+3. For a ZIP with several assemblies, put the main PDFs in **Main Drawing** or in part-number subfolders inside it. For example, `Main Drawing/ASM-100/ASM-100-REV-1.pdf` identifies one main drawing. The workflow lists each main PDF and builds its BOM. A main drawing referenced by another assembly stays nested under its parent BOM quantity. Put shared child files in **Sub Drawing**. Assembly-folder copies take priority for their own BOM, and the child PDF register still shows all uploaded child PDFs. Separately, the workflow reports how many of those PDFs were used in the BOM. A ZIP without an explicit main folder continues to use BOM-based master detection.
+4. The child PDF list, DXF list and BOM tables show 100 rows per page. The child PDF list supports search and status filters. Open **Assign** or **Change** to choose a BOM line for a child drawing.
+5. Uploading the same ZIP or link again shows *already uploaded*: **Edit** opens the saved lines, **Proceed** reuses the server's analysis (nothing is read again).
+6. *Drawing sets on the server* lists recent sets (Open, Cancel, Try again; Delete for administrators). A set keeps analysing if the page is closed; reopen the page to see it.
+
+Measured on the test server (2 CPU cores): 1,372-file ZIP (1,201 PDF, 150 DXF, master with a 1,200-row BOM on 30 pages) → analysed in about 4 s on the server, BOM fully built and matched in the browser in about 17 s. A SharePoint folder of 1,201 PDFs: about 18 s.
+
+**Files.** `server-drawset.js` (jobs, ZIP, SharePoint, API `/api/drawset`), `server-drawset-worker.js` (drawing reader process), `js/drawset-admin.js` (SharePoint settings). Data: `DATA_DIR\drawsets\<id>\` (original files for View, results, saved lines) and `DATA_DIR\sharepoint.json` (connection; readable by the service account only). Without the shared server (page opened from a folder) the in-browser ZIP reader is used.
+
+**IT setup (once).**
+- Copy the new `web.config` (it adds `requestLimits maxAllowedContentLength` = 4 GB and hides the new server files) and run `setup-secure.ps1` again (it sets the ARR proxy timeout to 15 minutes). Restart the service.
+- SharePoint: in Microsoft Entra ID → App registrations → New registration. API permissions → Microsoft Graph → **Application** permission **Sites.Read.All** (or **Sites.Selected** and grant the app read access to the engineering sites) → *Grant admin consent*. Certificates & secrets → New client secret. In the RFQ site: Users → *SharePoint connection*: enter tenant ID, client ID and the secret value, then *Test connection*.
+- The server must reach `login.microsoftonline.com`, `graph.microsoft.com` and `*.sharepoint.com` over HTTPS. Behind a proxy: un-comment `HTTPS_PROXY` and `NODE_USE_ENV_PROXY=1` in `start-shared.cmd`.
+- Optional settings in `start-shared.cmd`: `DRAWSET_WORKERS` (upper limit on parallel drawing readers), `DRAWSET_MAX_MB` (ZIP size limit, default 4096), `DRAWSET_MAX_FILES` (default 10000).
+- Disk: each set keeps its drawings (about the size of the ZIP, unpacked). Administrators can delete old sets from the list.
+
+### SharePoint settings from the front end
+On the RFQ screen, next to **Analyse link**, the status shows *SharePoint connected / not connected* and **⚙ SharePoint settings** opens the settings window (also under Users). Administrators paste the tenant ID, client ID and client secret value, optionally a folder link to test, then **Save & test**: the server signs in to Microsoft and, with a test link, opens that folder and counts its PDF / DXF files. Common mistakes are caught (wrong ID format, Secret ID pasted instead of the secret value). **Remove connection** clears it. Other users see the status only. The window includes the IT steps for creating the app registration.
