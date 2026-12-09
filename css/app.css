@@ -439,7 +439,8 @@ small.apr.approved { color:var(--ok); } small.apr.rejected { color:var(--err); }
 @media(max-width:900px){ .roles-help{grid-template-columns:1fr 1fr;} }
 #usersTable table { min-width:1050px; }
 [data-role="viewer"] #rfqSave, [data-role="viewer"] #mSeed, [data-role="viewer"] #mImport, [data-role="viewer"] [data-madd] { display:none; }
-[data-role="estimator"] #mSeed, [data-role="estimator"] [data-madd="rm"], [data-role="estimator"] [data-madd="bop"] { display:none; }
+[data-role="estimator"] #mSeed, [data-role="estimator"] [data-madd="rm"], [data-role="estimator"] [data-madd="bop"],
+[data-role="estimator"] [data-mdel="rm"], [data-role="estimator"] [data-mdel="bop"] { display:none; }
 [data-style="classic"] .flow .step { border-radius:0; }
 [data-style="classic"] .ap-state, [data-style="classic"] .dlg, [data-style="classic"] .menu { border-radius:2px; }
 #usersTable td:nth-child(1) { min-width:130px; } #usersTable td:nth-child(3) select { min-width:130px; } #usersTable td:nth-child(7) { white-space:nowrap; }
@@ -540,20 +541,58 @@ small.apr.approved { color:var(--ok); } small.apr.rejected { color:var(--err); }
 table.amend-hist { width:100%; margin:6px 0; font-size:12.5px; } table.amend-hist th, table.amend-hist td { padding:4px 8px; border-bottom:1px solid var(--line); text-align:left; } table.amend-hist td.n, table.amend-hist th.n { text-align:right; } table.amend-hist tr.cur td { background:var(--accent-soft); }
 #quotePreviewDialog { width:min(1000px,96vw); max-width:96vw; } #quotePreviewDialog .export { flex-wrap:wrap; }
 #qpHistory { overflow-x:auto; } #qpHistory table.amend-hist { min-width:0; }
-.inner { max-width: 1180px; margin: 0 auto; }
-.rfq-file-actions { display:flex; align-items:center; justify-content:flex-start; gap:8px; flex-wrap:nowrap; margin:0; min-width:0; }
-.rfq-file-actions .rfq-file-name { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.rfq-file-actions .btn { flex:0 0 auto; }
-#rfqSubList .bulk-row > button { flex:0 0 auto; }
-.manual-part-actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:0 0 14px; padding:10px 12px; border:1px dashed var(--line-strong); border-radius:6px; }
-/* Operation measurements extracted from drawings or corrected by the estimator. */
-.operation-fields{display:flex;flex-wrap:wrap;gap:4px 8px;margin-top:7px;max-width:360px}
-.operation-fields label{display:flex;align-items:center;gap:3px;font-size:10px;white-space:nowrap;color:var(--muted,#89939a)}
-.operation-fields .op-length{width:64px;min-width:0;padding:3px 5px;font-size:11px}
-.operation-fields .operation-candidates{flex-basis:100%;line-height:1.4;color:var(--muted,#89939a)}
-.operation-fields .operation-warning{flex-basis:100%;color:var(--warning,#d35a06)}
-/* The current RFQ export is for parts separation only; do not show calculated pricing columns. */
-#rfqTable .parts-table th:nth-child(12), #rfqTable .parts-table td:nth-child(12),
-#rfqTable .parts-table th:nth-child(13), #rfqTable .parts-table td:nth-child(13),
-#rfqTable .parts-table th:nth-child(14), #rfqTable .parts-table td:nth-child(14),
-#rfqTable .parts-table th:nth-child(15), #rfqTable .parts-table td:nth-child(15) { display: none; }
+
+/* ===== Drawing files: ZIP upload, view / remove, already-uploaded dialog, BOM document register ===== */
+.rfq-zip { padding-bottom:0; }
+.zip-drop { display:flex; align-items:center; justify-content:space-between; gap:16px; min-height:0 !important; padding:14px 18px; text-align:left; }
+.zip-drop .sub { max-width:80ch; }
+.file-acts { display:inline-flex; gap:6px; margin-left:8px; vertical-align:middle; flex-wrap:wrap; }
+#rfqMainInfo .file-acts { display:flex; margin:8px 0 0; }
+#rfqSubList .bulk-row .file-acts { margin-left:6px; }
+.dup-tab { width:100%; border-collapse:collapse; margin:8px 0; }
+.dup-tab th { text-align:left; width:120px; color:var(--muted); font-weight:600; padding:5px 8px 5px 0; vertical-align:top; }
+.dup-tab td { padding:5px 0; }
+#dupDialog { width:min(560px,94vw); }
+.bomdocs { margin-top:14px; border:1px solid var(--line); border-radius:4px; padding:8px 12px; background:var(--surface); }
+.bomdocs summary { cursor:pointer; }
+.bomdocs .export { margin:10px 0; align-items:center; }
+.bomdocs select { padding:5px 8px; border:1px solid var(--line-strong); border-radius:4px; background:var(--surface); color:var(--ink); }
+.bomdocs td small { display:block; color:var(--muted); font-size:11px; }
+[data-style="classic"] .bomdocs, [data-style="classic"] .zip-drop { border-radius:2px; }
+#rfqZipDrop { flex-direction:row; align-items:center; justify-content:space-between; min-height:0; padding:12px 18px; text-align:left; gap:18px; }
+#rfqZipDrop .big { font-size:16px; } #rfqZipDrop .sub { margin:2px 0 0; }
+@media (max-width:760px) { #rfqZipDrop { flex-direction:column; align-items:flex-start; } }
+
+/* drawing sets: SharePoint link, server progress, paged child list */
+.sp-row { display:flex; align-items:center; gap:12px 18px; flex-wrap:wrap; margin-top:10px; padding:10px 18px; border:1px dashed var(--line); border-radius:4px; }
+.sp-row label { display:flex; flex-direction:column; min-width:220px; }
+.sp-row .sp-in { display:flex; gap:8px; flex:1 1 420px; }
+.sp-row .sp-in input { flex:1; min-width:0; }
+.sp-row .sp-off { display:none; }
+.sp-row.off .sp-in { display:none; } .sp-row.off .sp-off { display:inline; }
+.setprog { margin-top:10px; padding:10px 14px; border:1px solid var(--line); border-radius:4px; background:var(--surface-2, transparent); }
+.setbar { height:8px; border-radius:4px; background:var(--line); overflow:hidden; margin-bottom:6px; }
+.setbar i { display:block; height:100%; background:var(--accent, #2E7D5B); transition:width .4s ease; }
+.setprog-t { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.setprog-t select { max-width:340px; }
+.sets-box { margin-top:10px; }
+.sets-box summary { cursor:pointer; font-weight:600; padding:4px 0; }
+.sets-box .bulk-list { max-height:300px; }
+.subs-bar { position:sticky; top:0; z-index:1; display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:8px 10px; border-bottom:1px solid var(--line); background:var(--surface, #fff); }
+.subs-bar > span:first-child { flex:1 1 220px; }
+.subs-bar input { width:170px; }
+.subs-pg { white-space:nowrap; }
+.dxf-list summary { cursor:pointer; padding:8px 10px; border-top:1px solid var(--line); }
+.sp-admin { border-top:1px solid var(--line); }
+.sp-admin .fld-btns { display:flex; align-items:flex-end; gap:8px; }
+
+/* SharePoint settings (front end) */
+.sp-state { font-size:12px; }
+.sp-state .chip { margin-right:6px; }
+.sp-dialog { width:min(760px, 96vw); }
+.sp-dialog .sp-now { margin:4px 0 10px; }
+.sp-dialog .sp-wide { grid-column:1 / -1; }
+.sp-pw { display:flex; gap:6px; } .sp-pw input { flex:1; min-width:0; }
+.sp-help { margin:10px 0; } .sp-help summary { cursor:pointer; font-weight:600; } .sp-help ol { margin:8px 0 0 18px; padding:0; line-height:1.55; } .sp-help li { margin-bottom:4px; }
+.sp-state .chip.ok, .sp-now .chip.ok { background:color-mix(in srgb, #2E9E5B 20%, transparent); color:inherit; border-color:#2E9E5B; }
+.sp-state .chip.bad, .sp-now .chip.bad { background:color-mix(in srgb, #D0432F 18%, transparent); color:inherit; border-color:#D0432F; }
