@@ -1,8 +1,3 @@
-/* RFQ screen + Masters screen.
-   Main drawing PDF -> BOM lines. Sub-part drawing PDFs update the SAME line (material, thickness, size, weight)
-   and sub-assembly drawings add child lines. Optional Excel BOM creates or updates lines by part number.
-   Material grade and rate are suggested from drawing data, the customer's history and the RM / BOP masters.
-   Everything runs in the browser; quotation uses the RFQ main/sub drawing workflow. */
 (function () {
   'use strict';
   var P = RFQ_PARSE, M = RFQ_MASTERS;
@@ -20,8 +15,10 @@
     return S.basePriceSnapshot;
   }
   function baseVal(key) {
+    var live = BASE_PRICE.getValue(key);
+    if (Number.isFinite(live)) return live;
     if (S.basePriceSnapshot && Object.prototype.hasOwnProperty.call(S.basePriceSnapshot.values, key)) return Number(S.basePriceSnapshot.values[key]);
-    return BASE_PRICE.getValue(key);
+    return live;
   }
   M.setBasePriceProvider(baseVal);
   var toastTimer;
@@ -29,7 +26,6 @@
   function download(blob, name) { var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 1500); }
   var XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-  /* ---------------- tabs ---------------- */
   function showTab(id) {
     $$('.tab').forEach(function (b) { b.setAttribute('aria-selected', String(b.dataset.tab === id)); });
     ['rfqDashboard', 'trackerPanel', 'rfqWorkflow', 'iisPanel', 'mastersPanel', 'usersPanel'].forEach(function (s) { var el = document.getElementById(s); if (el) el.hidden = s !== id; });
@@ -38,6 +34,8 @@
     if (id === 'usersPanel' && window.RFQ_UI) RFQ_UI.renderUsers();
     if (id === 'iisPanel' && window.RFQ_IIS) RFQ_IIS.render();
     if (id === 'trackerPanel' && window.RFQ_TRACKER) RFQ_TRACKER.render();
+    if (id === 'rfqWorkflow' && typeof DRAWSET !== 'undefined' && DRAWSET) DRAWSET.refreshList();
+    if (id === 'usersPanel' && window.RFQ_SPCFG) RFQ_SPCFG.render();
     if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id);
   }
   $$('.tab').forEach(function (b) { b.addEventListener('click', function () { showTab(b.dataset.tab); }); });
@@ -46,11 +44,17 @@
   async function readPdf(file) {
     if (!window.pdfjsLib) throw Error('PDF reader did not load');
     pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
-    var pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise, pages = [], chars = 0;
-    for (var p = 1; p <= pdf.numPages; p++) {
-      var pg = await pdf.getPage(p), tc = await pg.getTextContent();
-      pages.push(tc.items.map(function (it) { chars += (it.str || '').trim().length; return { str: it.str, x: it.transform[4], y: it.transform[5], w: it.width, h: Math.hypot(it.transform[2], it.transform[3]) || 7, v: Math.abs(it.transform[1]) > Math.abs(it.transform[0]) }; }));
-    }
+    var loading = pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }), pages = [], chars = 0;
+    try {
+      var pdf = await loading.promise;
+      for (var p = 1; p <= pdf.numPages; p++) {
+        var pg = await pdf.getPage(p), tc = await pg.getTextContent();
+        pages.push(tc.items.map(function (it) { chars += (it.str || '').trim().length; return { str: it.str, x: it.transform[4], y: it.transform[5], w: it.width, h: Math.hypot(it.transform[2], it.transform[3]) || 7, v: Math.abs(it.transform[1]) > Math.abs(it.transform[0]) }; }));
+        pg.cleanup();
+      }
+      var fingerprints = pdf.fingerprints || [];
+      pages.documentId = fingerprints[1] || fingerprints[0] || '';
+    } finally { await loading.destroy(); }
     if (chars < 20) throw Error('No text layer found; scanned drawing needs OCR or manual entry');
     return pages;
   }
@@ -91,6 +95,14 @@
   }
   var byId = function (id) { return S.lines.find(function (l) { return l.id === id; }); };
   var childrenOf = function (id) { return S.lines.filter(function (l) { return l.parentId === id; }); };
+  function indexChildren(lines) {
+    var byParent = new Map();
+    lines.forEach(function (line) {
+      if (!byParent.has(line.parentId)) byParent.set(line.parentId, []);
+      byParent.get(line.parentId).push(line);
+    });
+    return byParent;
+  }
   function descendants(id) { var out = []; childrenOf(id).forEach(function (c) { out.push(c); out = out.concat(descendants(c.id)); }); return out; }
   function insertAfterBranch(parent, newLines) {
     var branch = [parent].concat(descendants(parent.id)), last = branch[branch.length - 1];
@@ -102,21 +114,25 @@
   var customer = function () { return $('#rfqCustomer').value.trim(); };
 
   /* ---------------- applying a child drawing to its BOM line ---------------- */
-  var SNAP = ['grade', 'gradeSrc', 'drawingGrade', 'wt', 'wtSrc', 'thk', 'l', 'b', 'type', 'desc', 'updated', 'subDrg', 'cutLengthMm', 'bendLengthMm', 'weldLengthMm', 'machiningLengthMm', 'operationSources', 'operationWarnings', 'operationCandidates', 'operationFindings'];
-  function applyDetail(line, d, srcName, tag) {
+  var SNAP = ['size', 'grade', 'gradeSrc', 'drawingGrade', 'wt', 'wtSrc', 'thk', 'l', 'b', 'tubeLg', 'kind', 'type', 'desc', 'updated', 'subDrg', 'cutLengthMm', 'bendLengthMm', 'weldLengthMm', 'machiningLengthMm', 'operationSources', 'operationWarnings', 'operationCandidates', 'operationFindings'];
+  function applyDetail(line, d, srcName, tag, childrenHandled) {
     line.snap = line.snap || {};
     if (!line.snap[tag]) { var s = {}; SNAP.forEach(function (k) { s[k] = Array.isArray(line[k]) ? line[k].slice() : line[k]; }); line.snap[tag] = s; }
     var upd = new Set(line.updated || []);
     line.subDrg = { name: srcName, drgNo: d.drgNo, rev: d.rev, title: d.title, tag: tag };
     if (d.material && line.gradeSrc !== 'user') { line.drawingGrade = d.material; line.grade = d.material; line.gradeSrc = 'sub'; upd.add('grade'); }
-    if (d.weight != null && line.wtSrc !== 'user' && !d.assembly) { line.wt = d.weight; line.wtSrc = 'sub drawing'; upd.add('wt'); }
+    if (d.weight != null && line.wtSrc !== 'user' && !d.assembly && M.classify(line) !== 'BOP') { line.wt = d.weight; line.wtSrc = 'sub drawing'; upd.add('wt'); }
     if (d.thk) { line.thk = d.thk; upd.add('thk'); }
     if (d.l) { line.l = d.l; upd.add('l'); }
     if (d.b) { line.b = d.b; upd.add('b'); }
+    if (d.tubeLg) { line.tubeLg = d.tubeLg; upd.add('tubeLg'); }
+    if (d.stock && d.type === 'TUBE' && !line.size) { line.size = String(d.stock).replace(/_.*$/, ''); upd.add('size'); }
+    // "800MM CABLE RAIL": a length in the BOM description fills a missing one
+    if (!line.l && !line.tubeLg && d.type === 'PLATE' && d.thk) { var dm = String(line.desc || '').toUpperCase().match(/^\s*(\d{2,4})\s*MM\b/); if (dm) { line.l = Number(dm[1]); upd.add('l'); } }
     applyOperationMeasurements(line, d.operations);
     if (d.type && d.type !== 'OTHER' && d.type !== 'ASSY') line.type = d.type;
     if (!line.desc && d.title) { line.desc = d.title; upd.add('desc'); }
-    if (d.children && d.children.length) {
+    if (!childrenHandled && d.children && d.children.length) {
       removeLines(S.lines.filter(function (c) { return c.parentId === line.id && c.fromTag === tag; }));
       var kids = d.children.map(function (r) { return fromRow(r, { parentId: line.id, level: line.level + 1, src: 'sub-bom', fromTag: tag, subOf: srcName }); });
       insertAfterBranch(line, kids);
@@ -131,6 +147,22 @@
     removeLines(S.lines.filter(function (c) { return c.parentId === line.id && c.fromTag === tag; }));
     if (line.rateSrc !== 'user') line.rateSrc = '';
   }
+  function subLineIds(sub) { return sub.lineIds || (sub.lineId ? [sub.lineId] : []); }
+  function unlinkSub(sub) {
+    subLineIds(sub).forEach(function (id) { revertDetail(byId(id), sub.id); });
+    sub.lineIds = null; sub.lineId = null;
+  }
+  function refreshSubLinks(reason) {
+    var ids = new Set(S.lines.map(function (line) { return line.id; }));
+    S.subs.forEach(function (sub) {
+      var prior = subLineIds(sub);
+      if (!prior.length) return;
+      var kept = prior.filter(function (id) { return ids.has(id); });
+      sub.lineId = kept[0] || null;
+      if (sub.lineIds) sub.lineIds = kept;
+      if (!kept.length && sub.status === 'matched') { sub.status = 'unmatched'; sub.why = reason; sub.manual = true; }
+    });
+  }
   function matchSub(sub) {
     var m = P.matchLine(S.lines, { drgNo: sub.detail.drgNo, fileName: sub.name, title: sub.detail.title });
     if (!m || m.ambiguous) { sub.status = 'unmatched'; sub.why = m && m.ambiguous ? 'matches more than one line' : 'no line with this drawing / part number'; return false; }
@@ -138,10 +170,18 @@
     if (line.subDrg && line.subDrg.tag !== sub.id && line.subDrg.tag && line.subDrg.tag.indexOf('page') !== 0) { sub.status = 'unmatched'; sub.why = 'line already updated by ' + line.subDrg.name; return false; }
     applyDetail(line, sub.detail, sub.name, sub.id); sub.lineId = line.id; sub.status = 'matched'; sub.why = m.why; return true;
   }
-  function retryUnmatched() {
+  function* retryMatches() {
     var changed = true, guard = 0;
-    while (changed && guard++ < 6) { changed = false; S.subs.forEach(function (s) { if (s.status === 'unmatched' && !s.manual && matchSub(s)) changed = true; }); }
+    while (changed && guard++ < 6) {
+      changed = false;
+      for (var s of S.subs) {
+        if (s.status !== 'unmatched' || s.manual) continue;
+        if (matchSub(s)) changed = true;
+        yield;
+      }
+    }
   }
+  function retryUnmatched() { for (var attempt of retryMatches()) { /* complete the retries synchronously */ } }
 
   /* ---------------- main drawing ---------------- */
   async function loadMain(file, opts) {
@@ -154,8 +194,9 @@
       var isPdf = /\.pdf$/i.test(file.name), pages = [], parsed;
       if (isPdf) { pages = await readPdf(file); parsed = P.parse(pages, file.name); parsed.operations = DRAWING_EXTRACT.pdf(pages); }
       else parsed = await DRAWING_EXTRACT.readCad(file);
-      S.main = { file: file, name: file.name, parsed: parsed, pages: pages.length || 1, format: parsed.format || 'PDF', ref: opts.ref || { file: file, name: file.name }, zipNote: opts.zipNote || '' }; S.restored = null; S.bomL1 = null;
+      S.main = { file: file, name: file.name, parsed: parsed, pages: pages.length || 1, format: parsed.format || 'PDF', ref: opts.ref || { file: file, name: file.name }, zipNote: opts.zipNote || '' }; S.restored = null; S.bomL1 = null; S.setMains = null;
       S.lines = (parsed.rows || []).map(function (r) { return fromRow(r, { src: 'main' }); });
+      S.tablePage = S.bomPage = 0;
       if (isPdf) {
         if (S.lines.length === 1) applyOperationMeasurements(S.lines[0], parsed.operations);
         // Extra sheets in the same PDF can supply operation labels for their matched BOM part.
@@ -168,11 +209,12 @@
           if (m && !m.ambiguous && m.score >= 70) applyDetail(S.lines[m.index], d, file.name + ' p.' + (i + 1), 'page' + (i + 1));
         }
       }
-      S.subs.forEach(function (s) { if (s.detail) { s.status = 'pending'; s.lineId = null; s.manual = false; } });
+      S.subs.forEach(function (s) { if (s.detail) { s.status = 'pending'; s.lineId = null; s.lineIds = null; s.manual = false; } });
       S.subs.forEach(function (s) { if (s.detail) matchSub(s); });
       retryUnmatched();
       if (S.xl) applyExcel(true, S.xl, false);
       if (S.xlChild) applyExcel(true, S.xlChild, true);
+      applyDxfs();
       applyMainOperationMeasurements();
       var meta = parsed.meta;
       var rowCount = (parsed.rows || []).length, sourceSummary = parsed.operations && Object.keys(parsed.operations.values || {}).length ? ' · ' + Object.keys(parsed.operations.values).length + ' operation length(s) extracted' : '';
@@ -181,7 +223,7 @@
       var findingSummary = ''; // detected process notes are kept on the lines, not repeated in the drawing summary
       $('#rfqMainInfo').innerHTML = '<b>' + esc(meta.drgNo || file.name) + '</b>' + (meta.rev ? ' · Rev ' + esc(meta.rev) : '') + (meta.title ? ' · ' + esc(meta.title) : '') + '<br>' + rowCount + ' BOM lines (' + esc(parsed.format || S.main.format) + ')' + (isPdf ? ' · ' + pages.length + ' page' + (pages.length === 1 ? '' : 's') : '') + sourceSummary + warnSummary + reviewSummary + findingSummary + (meta.material ? ' · Material ' + esc(meta.material) : '') + (meta.weight ? ' · ' + fmt(meta.weight) + ' kg' : '') + (rowCount ? '' : '<br><span class="status err">No BOM table found. Load the BOM from Excel or add lines manually.</span>') + (S.main.zipNote ? '<br><small>' + esc(S.main.zipNote) + '</small>' : '') + fileActions('main');
       if (meta.customer) customerFromDrawing(meta.customer);
-      suggestAll(); render(); renderSubs();
+      if (!opts.deferRender) { suggestAll(); render(); renderSubs(); }
       return true;
     } catch (e) {
       $('#rfqMainInfo').innerHTML = '<span class="status err">' + esc(e.message || 'Could not read drawing file') + '</span>';
@@ -208,34 +250,99 @@
       var f = list[i];
       if (S.subs.some(function (s) { return s.name === f.name && s.size === f.size; })) continue;
       var sub = { id: 'sub-' + M.uid(), file: f, name: f.name, size: f.size, status: 'reading', ref: (refs && refs[f.name]) || { file: f, name: f.name } };
-      S.subs.push(sub); renderSubs();
+      S.subs.push(sub);
+      if (i === 0) renderSubs();
       try { var pages = await readPdf(f); sub.detail = P.detail(pages, f.name); sub.detail.operations = DRAWING_EXTRACT.pdf(pages); sub.pages = pages.length; matchSub(sub); }
       catch (e) { sub.status = 'failed'; sub.why = e.message || 'Could not read PDF'; }
-      renderSubs();
+      if (Date.now() - (addSubs.shown || 0) > 500 || i === list.length - 1) { addSubs.shown = Date.now(); renderSubs(); await new Promise(function (r) { setTimeout(r, 0); }); }
     }
     retryUnmatched(); suggestAll(); render(); renderSubs();
   }
-  function renderSubs() {
-    var opts = function (sel) { return '<option value="">' + (sel ? 'Unlink' : 'Assign to line…') + '</option>' + S.lines.map(function (l) { return '<option value="' + l.id + '"' + (l.id === sel ? ' selected' : '') + '>' + esc(lineLabel(l)) + '</option>'; }).join(''); };
-    $('#rfqSubList').innerHTML = S.subs.map(function (s) {
-      var d = s.detail || {}, line = s.lineId && byId(s.lineId);
-      var info = s.status === 'reading' ? 'Reading…' : s.status === 'failed' ? 'Failed · ' + s.why : line ? 'Updated line ' + esc(lineLabel(line)) + ' · ' + esc(s.why || '') : 'Not matched · ' + esc(s.why || '');
-      var facts = [d.drgNo, d.material, d.thk ? d.thk + ' thk' : '', d.weight != null ? fmt(d.weight) + ' kg' : '', d.children && d.children.length ? d.children.length + ' child parts' : ''].filter(Boolean).join(' · ');
-      return '<div class="bulk-row"><span><b>' + esc(s.name) + '</b><small>' + esc(facts) + '</small><small>' + info + '</small></span>' +
-        (s.status === 'failed' || s.status === 'reading' ? '<span class="chip warn">' + esc(s.status) + '</span>' : (s.status === 'saved' ? '' : '<select data-assign="' + s.id + '" aria-label="Assign drawing to BOM line">' + opts(s.lineId) + '</select>')) + fileActions('sub', s) + '</div>';
-    }).join('');
-    $$('[data-assign]').forEach(function (sel) {
-      sel.onchange = function () {
-        var sub = S.subs.find(function (s) { return s.id === sel.dataset.assign; });
-        if (sub.lineId) revertDetail(byId(sub.lineId), sub.id);
-        sub.lineId = null; sub.manual = true;
-        var line = byId(sel.value);
-        if (line) { applyDetail(line, sub.detail, sub.name, sub.id); sub.lineId = line.id; sub.status = 'matched'; sub.why = 'assigned manually'; }
-        else { sub.status = 'unmatched'; sub.why = 'unlinked'; }
-        suggestAll(); render(); renderSubs();
-      };
-    });
+  /* Keep one line picker open at a time, even when a page has many unmatched drawings. */
+  var SUBS_PAGE = 100;
+  S.subView = { page: 0, show: 'all', q: '', edit: null };
+  function subFacts(s, line) {
+    var d = s.detail || {};
+    var dimensions = d.l && d.b && d.thk ? [d.l, d.b, d.thk].join(' × ') + ' mm' : (d.thk ? d.thk + ' mm thk' : '');
+    return [d.drgNo, d.material, dimensions, d.tubeLg ? d.tubeLg + ' mm cut length' : '', d.weight != null && (!line || line.kind !== 'BOP') ? fmt(d.weight) + ' kg' : '', d.children && d.children.length ? d.children.length + ' child parts' : ''].filter(Boolean).join(' · ');
   }
+  function renderSubs() {
+    var V = S.subView, box = $('#rfqSubList'), dx = S.dxfs || [];
+    var supporting = S.subs.filter(function (s) { return s.supporting; });
+    var all = S.subs.filter(function (s) { return !s.supporting; });
+    var cnt = { matched: 0, unmatched: 0, failed: 0, reading: 0, saved: 0, pending: 0 };
+    all.forEach(function (s) { cnt[s.status] = (cnt[s.status] || 0) + 1; });
+    var q = V.q.trim().toUpperCase();
+    var list = (V.show === 'supporting' ? supporting : all).filter(function (s) {
+      var okShow = V.show === 'all' || V.show === 'supporting' || s.status === V.show || (V.show === 'matched' && s.status === 'saved' && s.lineId) || (V.show === 'unmatched' && s.status === 'pending');
+      return okShow && (!q || (s.name + ' ' + ((s.detail || {}).drgNo || '') + ' ' + ((s.detail || {}).title || '')).toUpperCase().indexOf(q) >= 0);
+    });
+    var pages = Math.max(1, Math.ceil(list.length / SUBS_PAGE)); if (V.page >= pages) V.page = pages - 1; if (V.page < 0) V.page = 0;
+    var shown = list.slice(V.page * SUBS_PAGE, (V.page + 1) * SUBS_PAGE);
+    var lineById = new Map(S.lines.map(function (l) { return [l.id, l]; }));
+    var opts = function (sel) {
+      return '<option value="">' + (sel ? 'Unlink' : 'Assign to line…') + '</option>' + S.lines.map(function (l) {
+        return '<option value="' + l.id + '"' + (l.id === sel ? ' selected' : '') + '>' + esc(lineLabel(l)) + '</option>';
+      }).join('');
+    };
+    var bar = '';
+    if (all.length > 12 || dx.length || supporting.length) {
+      bar = '<div class="subs-bar"><span class="note"><b>' + all.length + '</b> child PDF' + (all.length === 1 ? '' : 's') + ' · ' + cnt.matched + ' matched' + (cnt.unmatched + cnt.pending ? ' · <b>' + (cnt.unmatched + cnt.pending) + ' not matched</b>' : '') + (cnt.failed ? ' · ' + cnt.failed + ' failed' : '') + (cnt.saved ? ' · ' + cnt.saved + ' saved' : '') + (cnt.reading ? ' · ' + cnt.reading + ' reading' : '') + (dx.length ? ' · ' + dx.length + ' DXF' : '') + '</span>' +
+        '<select data-subshow aria-label="Show"><option value="all">All child PDFs</option><option value="unmatched"' + (V.show === 'unmatched' ? ' selected' : '') + '>Not matched</option><option value="matched"' + (V.show === 'matched' ? ' selected' : '') + '>Matched</option><option value="failed"' + (V.show === 'failed' ? ' selected' : '') + '>Failed</option>' +
+        (supporting.length ? '<option value="supporting"' + (V.show === 'supporting' ? ' selected' : '') + '>Main-folder references (' + supporting.length + ')</option>' : '') + '</select>' +
+        '<input data-subq type="search" placeholder="Find part / file" value="' + esc(V.q) + '" aria-label="Find child drawing">' +
+        (pages > 1 ? '<span class="subs-pg"><button type="button" class="btn ghost sm" data-subpg="-1"' + (V.page ? '' : ' disabled') + '>‹</button> ' + (V.page + 1) + ' / ' + pages + ' <button type="button" class="btn ghost sm" data-subpg="1"' + (V.page < pages - 1 ? '' : ' disabled') + '>›</button></span>' : '') + '</div>';
+    }
+    var rows = shown.map(function (s) {
+      var line = lineById.get(s.lineId);
+      var linked = subLineIds(s).filter(function (id) { return lineById.has(id); }).length;
+      var info = s.status === 'reading' ? 'Reading…' : s.status === 'failed' ? 'Failed · ' + esc(s.why) : linked > 1 ? 'Updated ' + linked + ' BOM lines' : line ? 'Updated line ' + esc(lineLabel(line)) + ' · ' + esc(s.why || '') : 'Not matched · ' + esc(s.why || '');
+      var ctl = s.status === 'failed' || s.status === 'reading' ? '<span class="chip warn">' + esc(s.status) + '</span>' : s.status === 'saved' ? '' :
+        V.edit === s.id ? '<select data-assign="' + s.id + '" aria-label="Assign drawing to BOM line">' + opts(s.lineId) + '</select>' : '<button type="button" class="btn ghost sm" data-subchange="' + s.id + '" title="Assign this drawing to a BOM line">' + (line ? 'Change' : 'Assign') + '</button>';
+      return '<div class="bulk-row"><span><b>' + esc(s.name) + '</b>' + (s.ref && s.ref.rel && s.ref.rel !== s.name ? '<small>' + esc(s.ref.rel) + '</small>' : '') + '<small>' + esc(subFacts(s, line)) + '</small><small>' + info + '</small></span>' + ctl + fileActions('sub', s) + '</div>';
+    }).join('');
+    if ((all.length || supporting.length) && !list.length) rows = '<div class="bulk-row"><span class="note">No drawing matches this filter.</span></div>';
+    var dxHtml = '';
+    if (dx.length) {
+      var merged = dx.filter(function (x) { return lineById.has(x.lineId); }).length;
+      var dxfPage = S.dxfOpen ? pageRows(dx, S.dxfPage, 'DXF drawings') : null;
+      if (dxfPage) S.dxfPage = dxfPage.page;
+      dxHtml = '<details class="dxf-list"' + (S.dxfOpen ? ' open' : '') + '><summary><b>DXF files: ' + dx.length + '</b> · ' + merged + ' merged into their BOM lines (cut / bend lengths)' + (dx.length - merged ? ' · ' + (dx.length - merged) + ' without a matching part number' : '') + '</summary>' +
+        (dxfPage ? dxfPage.controls + dxfPage.rows.map(function (x) {
+          var line = lineById.get(x.lineId), ops = OP_LENGTHS.filter(function (f) { return x.ops && x.ops[f[0]]; }).map(function (f) { return f[1] + ' ' + Number(x.ops[f[0]]).toLocaleString('en-IN'); }).join(' · ');
+          return '<div class="bulk-row"><span><b>' + esc(x.name) + '</b>' + (x.rel && x.rel !== x.name ? '<small>' + esc(x.rel) + '</small>' : '') + '<small>' + esc(ops || (x.error ? 'Failed · ' + x.error : 'no operation lengths found')) + '</small><small>' + (line ? 'Merged into line ' + esc(lineLabel(line)) : 'No BOM line with part number ' + esc(baseName(x.name))) + '</small></span>' +
+            (x.set ? '<a class="btn ghost sm" href="api/drawset?op=file&id=' + encodeURIComponent(x.set) + '&n=' + x.n + '">Download</a>' : '') + '</div>';
+        }).join('') : '') + '</details>';
+    }
+    var hadFocus = document.activeElement && document.activeElement.hasAttribute && document.activeElement.hasAttribute('data-subq');
+    box.innerHTML = bar + rows + dxHtml;
+    if (hadFocus) { var qi = box.querySelector('[data-subq]'); if (qi) { qi.focus(); qi.setSelectionRange(qi.value.length, qi.value.length); } }
+  }
+  (function wireSubList() {
+    var box = $('#rfqSubList'), qt;
+    box.addEventListener('change', function (e) {
+      var t = e.target;
+      if (t.hasAttribute('data-subshow')) { S.subView.show = t.value; S.subView.page = 0; renderSubs(); return; }
+      if (!t.dataset || !t.dataset.assign) return;
+      var sub = S.subs.find(function (s) { return s.id === t.dataset.assign; }); if (!sub) return;
+      if (subLineIds(sub).length > 1 && !confirm('Replace this drawing’s existing BOM assignments with the selected line?')) { renderSubs(); return; }
+      unlinkSub(sub);
+      sub.manual = true; S.subView.edit = null;
+      var line = byId(t.value);
+      if (line) { applyDetail(line, sub.detail, sub.name, sub.id); sub.lineId = line.id; sub.status = 'matched'; sub.why = 'assigned manually'; }
+      else { sub.status = 'unmatched'; sub.why = 'unlinked'; }
+      refreshSubLinks('BOM line was removed');
+      suggestAll(); render(); renderSubs();
+    });
+    box.addEventListener('click', function (e) {
+      var b = e.target.closest && e.target.closest('[data-subchange],[data-subpg],[data-bom-page]'); if (!b) return;
+      if (b.hasAttribute('data-bom-page')) { S.dxfPage = Number(b.dataset.bomPage); renderSubs(); }
+      else if (b.dataset.subchange) { S.subView.edit = b.dataset.subchange; renderSubs(); var sel = box.querySelector('[data-assign="' + b.dataset.subchange + '"]'); if (sel) sel.focus(); }
+      else { S.subView.page += Number(b.dataset.subpg); renderSubs(); box.scrollTop = 0; }
+    });
+    box.addEventListener('input', function (e) { if (!e.target.hasAttribute('data-subq')) return; clearTimeout(qt); var v = e.target.value; qt = setTimeout(function () { S.subView.q = v; S.subView.page = 0; renderSubs(); }, 250); });
+    box.addEventListener('toggle', function (e) { if (e.target.classList && e.target.classList.contains('dxf-list')) { var o = e.target.open; if (o !== !!S.dxfOpen) { S.dxfOpen = o; renderSubs(); } } }, true);
+  })();
 
   /* ---------------- drawing files: view / remove, ZIP upload, stored uploads ---------------- */
   // Every uploaded drawing (PDF, or ZIP of PDFs) is fingerprinted (SHA-256). The file is kept on the server and its
@@ -246,10 +353,20 @@
   function isPdfName(n) { return /\.pdf$/i.test(String(n || '')); }
   function baseName(n) { return String(n || '').replace(/\.[^.]+$/, ''); }
   function mainRef() { return (S.main && S.main.ref) || (S.restored && S.restored.fileRef) || null; }
-  function refOut(r) { return r ? { name: r.name || '', fid: r.fid || null, hash: r.hash || null, uploadId: r.uploadId || null } : null; }
+  function refOut(r) { if (!r) return null; var o = { name: r.name || '', fid: r.fid || null, hash: r.hash || null, uploadId: r.uploadId || null }; if (r.set) { o.set = r.set; o.n = r.n; if (r.rel) o.rel = r.rel; } return o; }
+  function renderSetMains() {
+    if (!S.setMains || !S.setMains.length) return false;
+    $('#rfqMainInfo').innerHTML = '<b>' + S.setMains.length + ' main drawings</b> <button type="button" class="btn ghost sm" data-fremove="main">Remove drawing set</button>' +
+      S.setMains.map(function (m) {
+        var ref = m.ref, url = 'api/drawset?op=file&id=' + encodeURIComponent(ref.set) + '&n=' + encodeURIComponent(ref.n) + '&view=1';
+        return '<div class="bulk-row"><span><b>' + esc(m.partNo) + '</b><small>' + esc(ref.name) + ' · ' + (m.rows || 0) + ' BOM lines' + (m.error ? ' · ' + esc(m.error) : '') + '</small></span>' +
+          (ref.hash ? '<a class="btn ghost sm" href="' + url + '" target="_blank" rel="noopener">View PDF</a>' : '') + '</div>';
+      }).join('');
+    return true;
+  }
   function fileActions(kind, sub) {
     var ref = kind === 'main' ? mainRef() : sub && sub.ref, id = kind === 'main' ? 'main' : sub.id;
-    var canView = !!(ref && (ref.file || ref.fid) && isPdfName(ref.name));
+    var canView = !!(ref && (ref.file || ref.fid || ref.set) && isPdfName(ref.name));
     return '<span class="file-acts">' + (canView ? '<button type="button" class="btn ghost sm" data-fview="' + id + '" title="Open the drawing in a new tab">View</button>' : '') +
       '<button type="button" class="btn ghost sm" data-fremove="' + id + '" title="Remove this drawing from the RFQ">Remove</button></span>';
   }
@@ -263,8 +380,8 @@
     var top = S.lines.filter(function (l) { return l.src === 'main' && !l.parentId; }), n = top.length;
     if (!confirm('Remove ' + name + ' from this RFQ?\n\n' + (n ? 'Its ' + n + ' BOM line(s) and their child lines are removed. ' : '') + 'Child drawings stay in the list and are matched again when you load another main drawing. The stored copy on the server is kept.')) return;
     removeLines(top);
-    S.main = null; S.restored = null; S.bomL1 = null;
-    S.subs.forEach(function (x) { if (x.lineId && !byId(x.lineId)) { x.lineId = null; x.status = x.status === 'saved' ? 'saved' : 'unmatched'; x.why = 'main drawing removed'; } });
+    S.main = null; S.restored = null; S.bomL1 = null; S.setMains = null;
+    refreshSubLinks('main drawing removed');
     $('#rfqMainInfo').textContent = 'No main drawing loaded.';
     suggestAll(); render(); renderSubs(); snapshotUploads();
     toast('Removed ' + name + '.');
@@ -273,8 +390,9 @@
     var i = S.subs.findIndex(function (x) { return x.id === id; }); if (i < 0) return;
     var sub = S.subs[i], line = sub.lineId && byId(sub.lineId);
     if (!confirm('Remove ' + sub.name + ' from this RFQ?' + (line && sub.status !== 'saved' ? '\n\nThe values it filled in on line ' + lineLabel(line) + ' are put back to what they were before.' : ''))) return;
-    if (line && sub.status !== 'saved') revertDetail(line, sub.id);
+    if (sub.status !== 'saved') unlinkSub(sub);
     S.subs.splice(i, 1);
+    refreshSubLinks('BOM line was removed');
     suggestAll(); render(); renderSubs(); snapshotUploads();
     toast('Removed ' + sub.name + '.');
   }
@@ -300,9 +418,9 @@
     var cur = uploadById(rec.id); if (!cur) uploads().push(rec); else if (cur !== rec) Object.assign(cur, rec);
     M.save(); return uploadById(rec.id) || rec;
   }
-  function lightDetail(d) { d = d || {}; return { drgNo: d.drgNo || '', title: d.title || '', rev: d.rev || '', material: d.material || '', weight: d.weight == null ? null : d.weight, thk: d.thk || null, children: [] }; }
+  function lightDetail(d) { d = d || {}; return { drgNo: d.drgNo || '', title: d.title || '', rev: d.rev || '', material: d.material || '', weight: d.weight == null ? null : d.weight, thk: d.thk || null, l: d.l || null, b: d.b || null, tubeLg: d.tubeLg || null, type: d.type || '', stock: d.stock || '', dimNote: d.dimNote || '', children: [] }; }
   function fileSnapshot() {
-    return { main: refOut(mainRef()), subs: S.subs.filter(function (x) { return x.status !== 'reading'; }).map(function (x) { return { id: x.id, name: x.name, lineId: x.lineId || null, why: x.why || '', detail: lightDetail(x.detail), ref: refOut(x.ref) }; }), uploadIds: (S.uploadIds || []).slice() };
+    return { main: refOut(mainRef()), mains: S.setMains || [], subs: S.subs.filter(function (x) { return x.status !== 'reading'; }).map(function (x) { return { id: x.id, name: x.name, lineId: x.lineId || null, lineIds: x.lineIds || null, supporting: !!x.supporting, status: x.status, why: x.why || '', detail: lightDetail(x.detail), ref: refOut(x.ref) }; }), dxfs: (S.dxfs || []).map(function (x) { return { name: x.name, rel: x.rel || '', set: x.set || null, n: x.n, ops: x.ops || {}, lineId: x.lineId || null, error: x.error || '' }; }), uploadIds: (S.uploadIds || []).slice() };
   }
   /* RFQ-format copy of the current lines on every upload record of this RFQ */
   function snapshotUploads(rfq) {
@@ -311,11 +429,21 @@
     var snap = { at: nowIso(), meta: Object.assign({}, meta, { mainFile: (S.main && S.main.name) || meta.mainFile || '', fileRef: files.main }), lines: S.lines.map(function (l) { var o = Object.assign({}, l); delete o.snap; return o; }), files: files };
     S.uploadIds.forEach(function (id) {
       var u = uploadById(id); if (!u) return;
-      u.snapshot = snap; u.drgNo = meta.drgNo || u.drgNo || ''; u.title = meta.title || meta.partName || u.title || ''; u.lineCount = S.lines.length;
+      if (u.jobId && RFQ_FILES.shared()) { u.snapshot = null; u.snapshotAt = snap.at; sendSetSnapshot(u.jobId, snap); }
+      else u.snapshot = snap; u.drgNo = meta.drgNo || u.drgNo || ''; u.title = meta.title || meta.partName || u.title || ''; u.lineCount = S.lines.length;
       if (rfq) { u.rfqId = rfq.id; u.rfqNo = rfq.rfqNo; u.customer = rfq.customer; }
     });
     if (!RFQ_FILES.shared()) { var keep = uploads().filter(function (u) { return u.snapshot; }).sort(function (a, b) { return String(b.lastUsed).localeCompare(String(a.lastUsed)); }).slice(25); keep.forEach(function (u) { delete u.snapshot; }); }
     M.save();
+  }
+  /* drawing-set lines are stored with the set on the server (they are too large for the shared data file) */
+  var setSnapTimers = {};
+  function sendSetSnapshot(jobId, snap) {
+    clearTimeout(setSnapTimers[jobId]);
+    setSnapTimers[jobId] = setTimeout(function () {
+      fetch('api/drawset?op=snapshot&id=' + encodeURIComponent(jobId), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(snap) })
+        .then(function (r) { if (!r.ok) throw Error('HTTP ' + r.status); }).catch(function (e) { toast('The lines of this drawing set could not be stored on the server: ' + e.message); });
+    }, 1500);
   }
   function whenText(iso) { var d = new Date(iso); return isNaN(d) ? String(iso || '') : d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); }
   /* "Already uploaded" dialog: resolves 'edit', 'proceed' or null (cancel) */
@@ -330,7 +458,7 @@
         '<tr><th>Saved data</th><td>' + (rfq ? 'RFQ <b>' + esc(rfq.rfqNo) + '</b> · ' + esc(rfq.customer) + ' · ' + esc(rfq.status || '') : root.snapshot ? (root.lineCount || root.snapshot.lines.length) + ' BOM lines (not yet saved as an RFQ)' : 'no lines saved yet') + '</td></tr>' +
         (more ? '<tr><th>Also known</th><td>' + esc(more) + '</td></tr>' : '') + '</tbody></table>' +
         '<p class="note"><b>Edit</b> opens the saved data so you can change it. <b>Proceed</b> reads the file again and continues as a new upload.</p>';
-      $('#dupEdit').disabled = !(rfq && rfq.snapshot) && !root.snapshot;
+      $('#dupEdit').disabled = !(rfq && rfq.snapshot) && !root.snapshot && !(root.jobId && root.snapshotAt);
       var done = function (v) { d.close(); resolve(v); };
       $('#dupEdit').onclick = function () { done('edit'); }; $('#dupProceed').onclick = function () { done('proceed'); }; $('#dupCancel').onclick = function () { done(null); };
       d.oncancel = function () { resolve(null); };
@@ -344,19 +472,37 @@
   function openExisting(u) {
     var root = (u.parentId && uploadById(u.parentId)) || u, rfq = linkedRfq(root);
     if (rfq && rfq.snapshot) { restore(rfq); S.uploadIds = [root.id]; return; }
+    if (!root.snapshot && root.jobId && root.snapshotAt) {
+      fetch('api/drawset?op=snapshot&id=' + encodeURIComponent(root.jobId), { credentials: 'same-origin', cache: 'no-store' })
+        .then(function (r) { if (!r.ok) throw Error(); return r.json(); })
+        .then(function (sn) { openExisting(Object.assign({}, root, { snapshot: sn, parentId: null })); })
+        .catch(function () { toast('The saved lines of ' + root.name + ' were not found on the server. Use Proceed to open the analysis again.'); });
+      return;
+    }
     if (!root.snapshot) { toast('No saved lines for ' + root.name + ' yet. Use Proceed to read it again.'); return; }
     if (S.lines.length && !confirm('Open the saved data of ' + root.name + '? The lines on the RFQ screen will be replaced.')) return;
     var snap = root.snapshot;
     S.main = null; S.xl = null; S.xlChild = null; S.bomL1 = null; S.quoteDetails = null;
     S.restored = Object.assign({}, snap.meta || {}, { fileRef: snap.files && snap.files.main || (snap.meta && snap.meta.fileRef) || null });
     S.lines = (snap.lines || []).map(function (l) { return Object.assign({}, l); });
+    S.tablePage = S.bomPage = 0;
     S.subs = restoredSubs(snap.files); S.uploadIds = [root.id];
     var m = S.restored;
     $('#rfqMainInfo').innerHTML = '<b>' + esc(m.drgNo || root.name) + '</b>' + (m.rev ? ' · Rev ' + esc(m.rev) : '') + (m.title ? ' · ' + esc(m.title) : '') + '<br>Opened the saved data of ' + esc(root.name) + ' (uploaded ' + esc(whenText(root.at)) + (root.byName ? ' by ' + esc(root.byName) : '') + '). Edit the lines, then save the RFQ.' + fileActions('main');
+    renderSetMains();
     renderSubs(); customerHint(); suggestAll(); render(); showTab('rfqWorkflow');
   }
   function restoredSubs(files) {
-    return ((files && files.subs) || []).map(function (x) { return { id: x.id || ('sub-' + M.uid()), name: x.name, lineId: x.lineId && byId(x.lineId) ? x.lineId : null, why: x.why || 'saved', detail: x.detail || {}, ref: x.ref || { name: x.name }, status: 'saved' }; });
+    S.setMains = (files && files.mains) || null;
+    S.subView = { page: 0, show: 'all', q: '', edit: null };
+    S.dxfPage = 0; S.dxfOpen = false;
+    S.dxfs = ((files && files.dxfs) || []).map(function (x) { return Object.assign({}, x, { lineId: x.lineId && byId(x.lineId) ? x.lineId : null }); });
+    var ids = new Set(S.lines.map(function (line) { return line.id; }));
+    return ((files && files.subs) || []).map(function (x) {
+      var links = subLineIds(x).filter(function (id) { return ids.has(id); });
+      var status = x.status === 'failed' ? 'failed' : S.setMains && S.setMains.length && !links.length ? 'unmatched' : 'saved';
+      return { id: x.id || ('sub-' + M.uid()), name: x.name, lineId: links[0] || null, lineIds: links, supporting: !!x.supporting, why: x.why || 'saved', detail: x.detail || {}, ref: x.ref || { name: x.name }, status: status };
+    });
   }
   /* check a set of files against earlier uploads; returns false when the user chose Edit or Cancel */
   // children of the RFQ already on screen are not asked about again (a ZIP re-reads all its children)
@@ -419,6 +565,10 @@
     return { master: pool[0] || null, infos: infos };
   }
   async function handleZip(file) {
+    if (RFQ_FILES.shared()) return DRAWSET.zip(file);
+    return handleZipLocal(file);
+  }
+  async function handleZipLocal(file) {
     var info = $('#rfqMainInfo'), hash = null;
     try { hash = await RFQ_FILES.sha256(file); } catch (e) { hash = null; }
     var asked = !!(hash && findUpload(hash));
@@ -450,6 +600,339 @@
       toast(file.name + ': master ' + master.name + ', ' + matched + ' of ' + children.length + ' child drawings matched to their BOM lines' + (matched < children.length ? '. Assign the others from the child drawing list.' : '.'));
     } catch (e) { info.innerHTML = '<span class="status err">' + esc(e.message || 'Could not read the ZIP file') + '</span>'; }
   }
+
+  /* ---- drawing sets analysed on the server: a ZIP of 1,000+ drawings, or a SharePoint / OneDrive link ----
+     The browser sends the ZIP (or the link) once; the server unpacks or downloads it, separates PDF / DXF / other
+     files and reads every drawing in parallel. The page then loads only the master PDF (to build the BOM lines)
+     and applies the child drawings from the server's results, so nothing is read twice and nothing is sent
+     back file by file. DXF files update the line whose part number is the DXF file name. */
+  function applyDxfs() {
+    var dx = S.dxfs || []; if (!dx.length) return;
+    var byPart = {};
+    S.lines.forEach(function (l) { var k = norm(l.partNo); if (k) (byPart[k] = byPart[k] || []).push(l); });
+    dx.forEach(function (x) {
+      x.lineId = null;
+      var hits = byPart[norm(baseName(x.name))] || (x.drgNo && byPart[norm(x.drgNo)]) || [];
+      if (!hits.length || !x.ops || !Object.keys(x.ops).length) { if (hits.length) x.lineId = hits[0].id; return; }
+      var values = {}; Object.keys(x.ops).forEach(function (k) { values[k] = { value: x.ops[k], source: 'DXF ' + x.name }; });
+      hits.forEach(function (l) { applyOperationMeasurements(l, { values: values }); });
+      x.lineId = hits[0].id;
+    });
+  }
+  var DRAWSET = (function () {
+    var active = null, lastResults = null, listTimer = null, zipUpload = null, retryUpload = null;
+    var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+    var mb = function (v) { return (v / 1048576).toFixed(v > 104857600 ? 0 : 1); };
+    async function api(op, q, body) {
+      var r = await fetch('api/drawset?op=' + op + (q || ''), body === undefined ? { credentials: 'same-origin', cache: 'no-store' } : { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      var b = await r.json().catch(function () { return {}; });
+      if (!r.ok) throw Object.assign(Error(b.error || ('The server answered HTTP ' + r.status)), { status: r.status, retry: b.retry });
+      return b;
+    }
+    function showProg(html) { var p = $('#rfqSetProg'); p.hidden = !html; p.innerHTML = html || ''; }
+    function bar(pct, text, jobId) {
+      return '<div class="setbar"><i style="width:' + Math.max(2, Math.min(100, pct)).toFixed(1) + '%"></i></div><div class="setprog-t"><span>' + text + '</span>' + (jobId ? '<button type="button" class="btn ghost sm" data-setcancel="' + esc(jobId) + '">Cancel</button>' : '') + '</div>';
+    }
+    function fail(msg, canResume) {
+      var sp = /SharePoint is not connected|Microsoft sign-in for the app|Microsoft Graph|may not read this site|Access denied|Insufficient privileges/i.test(msg);
+      showProg('<div class="setprog-t"><span class="status err">' + esc(msg) + '</span>' + (sp ? '<button type="button" class="btn sm" data-spopen>⚙ SharePoint settings</button>' : '') + (canResume ? '<button type="button" class="btn sm" data-zipretry>Resume upload</button>' : '') + '</div>');
+      if (sp && window.RFQ_SPCFG) RFQ_SPCFG.refresh();
+    }
+    function confirmReplace(name) { return !S.lines.length || confirm('Load ' + name + '? The lines and drawings on the RFQ screen are replaced by the drawings in this set.'); }
+    function pct(j) {
+      var f = j.total ? j.done / j.total : 0;
+      if (j.state === 'analysing') return 25 + 75 * f;
+      if (j.state === 'collecting') return 2 + 23 * f;
+      return 2;
+    }
+    function progText(j, pos) {
+      if (j.state === 'queued') return 'Waiting for ' + (pos > 1 ? (pos - 1) + ' other drawing set(s)' : 'the drawing set before it') + ' to finish…';
+      if (j.state === 'collecting') return esc(j.name) + ' · ' + esc(j.phase || 'collecting files') + (j.total ? ' · ' + j.done + ' of ' + j.total : '');
+      if (j.state === 'analysing') return esc(j.name) + ' · reading drawings on the server · ' + j.done + ' of ' + j.total + (j.failed ? ' · ' + j.failed + ' could not be read' : '') + (j.counts ? ' · ' + (j.counts.pdf || 0) + ' PDF, ' + (j.counts.dxf || 0) + ' DXF' : '');
+      if (j.state === 'receiving') return 'ZIP upload awaiting completion';
+      return esc(j.state);
+    }
+    function part(s, offset, length, progress) {
+      return new Promise(function (resolve, reject) {
+        var x = new XMLHttpRequest();
+        s.request = x;
+        x.open('POST', 'api/drawset?op=upload-part&id=' + s.id + '&offset=' + offset + '&length=' + length);
+        x.setRequestHeader('Content-Type', 'application/octet-stream');
+        x.timeout = 120000;
+        x.upload.onprogress = function (e) { if (!s.cancelled) progress(offset + e.loaded); };
+        x.onload = function () {
+          var b = {}; try { b = JSON.parse(x.responseText) || {}; } catch (e) { /* IIS error page */ }
+          if (x.status === 200 && b.job) return resolve(b);
+          var status = /404\.13|maxAllowedContentLength/i.test(x.responseText) ? 413 : x.status;
+          reject(Object.assign(Error(b.error || 'The gateway rejected a ZIP segment (HTTP ' + status + ').'), { status: status, retry: b.retry }));
+        };
+        x.onerror = x.ontimeout = x.onabort = function () { reject(Object.assign(Error('The connection was interrupted while uploading the ZIP.'), { retry: true })); };
+        x.send(s.file.slice(offset, offset + length));
+      });
+    }
+    async function retryTransfer(s, send, progress, isPart) {
+      for (var attempt = 0; ; attempt++) {
+        if (s.cancelled) throw Error('Upload cancelled.');
+        try { return await send(); }
+        catch (e) {
+          var transient = e.retry || e instanceof TypeError || [408, 429, 502, 503, 504].indexOf(e.status) >= 0 || (isPart && e.status === 413);
+          if (s.cancelled || !transient || attempt >= 5) { e.canResume = !!transient; throw e; }
+          if (isPart && e.status !== 409) s.partSize = Math.max(256 * 1024, Math.floor(s.partSize / 2));
+          progress('Connection interrupted. Retrying from the last saved byte…');
+          await sleep(Math.min(4000, 400 * Math.pow(2, attempt)));
+        }
+      }
+    }
+    async function upload(s) {
+      var file = s.file, q = '&id=' + s.id, offset = 0;
+      function progress(bytes, message) {
+        if (s.cancelled) return;
+        showProg(bar(2 * bytes / file.size, 'Uploading ' + esc(file.name) + ' · ' + mb(bytes) + ' of ' + mb(file.size) + ' MB' + (message ? ' · ' + esc(message) : ''), s.started ? s.id : null));
+      }
+      function retryMessage(message) { progress(offset, message); }
+      progress(0);
+      var reply = await retryTransfer(s, function () { return api('upload-start', q, { name: file.name, size: file.size }); }, retryMessage);
+      s.started = true;
+      if (reply.job.state !== 'receiving') return reply;
+      offset = reply.received;
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > file.size) throw Error('The server returned an invalid ZIP upload position. Select the original file to start a new upload.');
+      while (offset < file.size) {
+        progress(offset);
+        reply = await retryTransfer(s, function () {
+          return part(s, offset, Math.min(s.partSize, file.size - offset), progress);
+        }, retryMessage, true);
+        if (reply.job.state !== 'receiving') return reply;
+        if (!Number.isSafeInteger(reply.received) || reply.received <= offset || reply.received > file.size) throw Error('The server returned an invalid ZIP upload position. Select the original file to start a new upload.');
+        offset = reply.received;
+      }
+      progress(offset, 'Waiting for the server to queue the ZIP…');
+      return retryTransfer(s, function () { return api('upload-finish', q, {}); }, retryMessage);
+    }
+    async function sendZip(s) {
+      if (zipUpload) return;
+      zipUpload = s; retryUpload = null;
+      var result;
+      try { result = await upload(s); }
+      catch (e) {
+        if (!s.cancelled) { if (e.canResume) retryUpload = s; fail(e.message, !!retryUpload); refreshList(); }
+      } finally { s.request = null; zipUpload = null; }
+      if (result && !s.cancelled) {
+        try { await follow(result); } catch (e) { active = null; fail(e.message); refreshList(); }
+      }
+    }
+    async function zip(file) {
+      if (zipUpload) { toast('A ZIP upload is already in progress.'); return; }
+      if (/\.(7z|rar)$/i.test(file.name)) { fail(file.name + ' is not a .zip. Save the drawings as a normal ZIP (Windows: select them, right-click, Send to, Compressed (zipped) folder).'); return; }
+      if (!confirmReplace(file.name)) return;
+      var id = Array.from(crypto.getRandomValues(new Uint8Array(16)), function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+      await sendZip({ id: id, file: file, partSize: 8 * 1024 * 1024 });
+    }
+    async function sharepoint(url) {
+      url = String(url || '').trim();
+      if (!url) { fail('Paste the SharePoint folder link first.'); return; }
+      if (!RFQ_FILES.shared()) { fail('SharePoint links work only when the site runs on the shared server.'); return; }
+      if (!confirmReplace('the drawings from this SharePoint link')) return;
+      showProg(bar(1, 'Opening the SharePoint link…'));
+      try { await follow(await api('sharepoint', '', { url: url })); } catch (e) { active = null; fail(e.message); refreshList(); }
+    }
+    /* wait for the server; opens the result when done (resume = just say it is ready) */
+    async function follow(b, resume) {
+      var job = b.job, errors = 0, pos = 0;
+      if (job.state === 'duplicate') return dup(job, b.existing);
+      active = job.id; refreshList();
+      for (;;) {
+        if (active !== job.id) return;
+        showProg(bar(pct(job), progText(job, pos), job.id));
+        await sleep(job.state === 'queued' ? 2000 : 1000);
+        if (active !== job.id) return;
+        var st;
+        try { st = await api('status', '&id=' + encodeURIComponent(job.id)); errors = 0; }
+        catch (e) { if (++errors > 20) throw e; continue; }
+        job = st.job; pos = st.queuePos;
+        if (job.state === 'duplicate') { active = null; return dup(job, st.existing); }
+        if (job.state === 'failed' || job.state === 'cancelled') { active = null; refreshList(); throw Error(job.state === 'cancelled' ? job.name + ': cancelled.' : job.name + ': ' + (job.error || 'the drawing set could not be analysed.')); }
+        if (job.state === 'done') {
+          active = null; refreshList();
+          if (resume) { showProg('<div class="setprog-t"><span><b>' + esc(job.name) + '</b> is analysed (' + job.total + ' drawings).</span><button type="button" class="btn sm" data-setopen="' + esc(job.id) + '">Open</button></div>'); return; }
+          return open(job.id, { confirmed: true });
+        }
+      }
+    }
+    function setRecord(job) { return uploads().find(function (u) { return u.jobId === job.id; }) || null; }
+    async function dup(job, existing) {
+      if (!existing) { fail('This drawing set was analysed before, but the earlier result was not found.'); return; }
+      var rec = setRecord(existing);
+      if (rec) {
+        showProg('');
+        var ch = await askExisting(rec, { name: job.name }, 'Proceed uses the analysis already on the server (analysed ' + whenText(existing.finishedAt) + '); the drawings are not read again.');
+        if (ch === 'edit') { openExisting(rec); return; }
+        if (ch !== 'proceed') return;
+      } else toast(job.name + ' was analysed before (' + whenText(existing.finishedAt) + '). Using that result.');
+      return open(existing.id, { confirmed: true });
+    }
+    function opsOf(d) { var v = d && d.operations && d.operations.values, o = {}; if (v) Object.keys(v).forEach(function (k) { if (v[k] && isFinite(Number(v[k].value))) o[k] = Number(v[k].value); }); return o; }
+    function drawingRef(id, rec, f) { return { name: f.name, set: id, n: f.n, hash: f.hash, rel: f.rel, uploadId: rec.id }; }
+    function childDrawing(id, rec, f, supporting) {
+      return { id: 'sub-' + M.uid(), name: f.name, size: f.size, ref: drawingRef(id, rec, f), supporting: supporting,
+        detail: f.detail, pages: f.pages, status: f.detail ? 'pending' : 'failed', why: f.detail ? '' : f.error || 'could not be read' };
+    }
+    async function openAssemblies(job, layout, dxfs, rec) {
+      await BASE_PRICE.ready.catch(function () {});
+      if (!S.basePriceSnapshot) captureBasePrice();
+      var mainFiles = new Set(layout.mains), byFile = new Map(), byDxf = new Map();
+      S.setMains = layout.mains.map(function (f) {
+        var d = f.detail || {}, number = DRAWSET_LAYOUT.part(f.name).number;
+        return { partNo: number, ref: drawingRef(job.id, rec, f), rows: (d.children || []).length, error: f.error || (!(d.children || []).length ? 'No BOM found' : '') };
+      });
+      layout.children.forEach(function (f) { byFile.set(f.n, childDrawing(job.id, rec, f, false)); });
+      layout.supporting.forEach(function (f) { byFile.set(f.n, childDrawing(job.id, rec, f, true)); });
+      S.subs = Array.from(byFile.values());
+      S.dxfs.forEach(function (d) { byDxf.set(d.n, d); });
+      var lines = [];
+      var title = baseName(job.name), drgNo = S.setMains.map(function (m) { return m.partNo; }).join(' / ');
+      S.main = { name: job.name, parsed: { meta: { drgNo: drgNo, title: title } }, ref: S.setMains[0].ref };
+      S.restored = null; S.bomL1 = null; S.tablePage = S.bomPage = 0;
+      function add(node, parent, index) {
+        var f = node.file, d = f && f.detail, row = node.row;
+        var assy = f && mainFiles.has(f);
+        var extra = { parentId: parent ? parent.id : null, level: parent ? parent.level + 1 : 0, src: parent && !parent.mainAssembly ? 'sub-bom' : 'main', fromTag: parent && parent.subDrg ? parent.subDrg.tag : null, subOf: parent && parent.subDrg ? parent.subDrg.name : '' };
+        var line = row ? fromRow(row, extra) : newLine(Object.assign(extra, { sno: index + 1, partNo: DRAWSET_LAYOUT.part(f.name).number, desc: (d && d.title) || f.name }));
+        if (assy) { line.mainAssembly = true; line.kind = 'ASSY'; line.kindLocked = true; }
+        lines.push(line);
+        if (d) {
+          var sub = byFile.get(f.n);
+          applyDetail(line, d, f.name, sub ? sub.id : 'main-' + f.n, true);
+          if (sub) {
+            if (!sub.lineIds) { sub.lineIds = []; sub.lineId = line.id; }
+            sub.lineIds.push(line.id); sub.status = 'matched'; sub.why = 'matched by part number';
+          }
+          if (node.children.length && !line.kindLocked) line.kind = 'ASSY';
+        }
+        if (node.dxf) {
+          var dx = byDxf.get(node.dxf.n);
+          applyOperationMeasurements(line, node.dxf.detail.operations);
+          dx.lineId = dx.lineId || line.id;
+        }
+        node.children.forEach(function (child, i) { add(child, line, i); });
+      }
+      DRAWSET_LAYOUT.assemblyPlan(layout, dxfs).forEach(function (node, i) { add(node, null, i); });
+      S.lines = lines;
+      S.subs.forEach(function (s) {
+        if (s.status === 'pending') { s.status = 'unmatched'; s.why = 'no BOM line used this drawing or revision'; }
+      });
+      if (S.xl) applyExcel(true, S.xl, false);
+      if (S.xlChild) applyExcel(true, S.xlChild, true);
+      renderSetMains(); suggestAll(); render(); renderSubs(); snapshotUploads();
+      var matched = S.subs.filter(function (s) { return !s.supporting && s.status === 'matched'; }).length;
+      var detail = layout.mains.length + ' main drawings · ' + layout.children.length + ' child PDFs · ' + matched + ' child PDFs used in the BOM';
+      showProg(bar(100, esc(job.name) + ' · ' + detail));
+      toast(detail);
+    }
+    async function open(id, o) {
+      o = o || {};
+      if (!o.confirmed && !confirmReplace('this drawing set')) return;
+      try {
+        showProg(bar(100, 'Loading the results…'));
+        var r = lastResults && lastResults.job.id === id ? lastResults : null;
+        if (!r) { var resp = await fetch('api/drawset?op=results&id=' + encodeURIComponent(id), { credentials: 'same-origin', cache: 'no-store' }); r = await resp.json(); if (!resp.ok) throw Error(r.error || 'Results not available'); lastResults = r; }
+        var job = r.job, files = r.files, mIdx = o.master != null ? o.master : r.master;
+        var pdfs = files.filter(function (f) { return f.type === 'pdf'; }), dxfs = files.filter(function (f) { return f.type === 'dxf'; }), others = files.filter(function (f) { return f.type !== 'pdf' && f.type !== 'dxf'; });
+        var layout = DRAWSET_LAYOUT.classify(pdfs), structured = layout.mains.length > 0;
+        if (structured && job.source === 'zip' && !job.layoutVersion && (M.me() || {}).role !== 'viewer') {
+          var rerun = await api('rerun', '&id=' + encodeURIComponent(id) + '&rebuild=1', {});
+          lastResults = null;
+          return await follow(rerun);
+        }
+        if (!structured && mIdx == null) throw Error('None of the ' + pdfs.length + ' PDFs in ' + job.name + ' has a BOM table, so the master drawing cannot be found. Upload the master drawing on its own, then the child drawings.');
+        var mf = structured ? layout.mains[0] : files[mIdx], mfile;
+        if (!structured) {
+          showProg(bar(100, 'Reading the master drawing ' + esc(mf.name) + '…'));
+          var fr = await fetch('api/drawset?op=file&id=' + encodeURIComponent(id) + '&n=' + mf.n, { credentials: 'same-origin' });
+          if (!fr.ok) throw Error('The master drawing ' + mf.name + ' could not be loaded from the server.');
+          mfile = new File([await fr.blob()], mf.name, { type: 'application/pdf' });
+        }
+        var rec = setRecord(job), h = job.hash || job.setHash;
+        if (!rec && h) rec = findUpload(h);
+        if (!rec) { var who = M.me() || {}; rec = { id: M.uid(), hash: h, name: job.name, size: job.bytes || 0, type: job.source === 'sharepoint' ? 'sharepoint' : 'zip', role: 'zip', at: nowIso(), by: who.username || M.currentUser() || '', byName: who.name || who.username || M.currentUser() || '' }; uploads().push(rec); }
+        Object.assign(rec, { jobId: job.id, url: job.url || '', master: structured ? layout.mains.map(function (f) { return f.name; }).join(' / ') : mf.name, fileCount: files.length, lastUsed: nowIso(), uses: (rec.uses || 0) + 1 });
+        delete rec.files;
+        M.save();
+        S.subs = []; S.uploadIds = [rec.id]; S.subView = { page: 0, show: 'all', q: '', edit: null }; S.dxfOpen = false; S.dxfPage = 0;
+        S.dxfs = dxfs.map(function (f) { return { name: f.name, rel: f.rel, set: id, n: f.n, drgNo: f.detail ? f.detail.drgNo || '' : '', ops: opsOf(f.detail), error: f.error || '' }; });
+        if (structured) return await openAssemblies(job, layout, dxfs, rec);
+        var failed = files.filter(function (f) { return f.error; }).length;
+        var note = (job.source === 'sharepoint' ? 'SharePoint: ' : 'From ') + job.name + ': ' + files.length + ' files · ' + pdfs.length + ' PDF · ' + dxfs.length + ' DXF' + (others.length ? ' · ' + others.length + ' other' : '') + ' · master ' + mf.name + (failed ? ' · ' + failed + ' could not be read' : '');
+        var ok = await loadMain(mfile, { noConfirm: true, deferRender: true, ref: { file: mfile, name: mf.name, set: id, n: mf.n, hash: mf.hash, uploadId: rec.id, rel: mf.rel }, zipNote: note });
+        if (!ok) { showProg(''); return; }
+        pdfs.forEach(function (f) {
+          if (f.n === mf.n) return;
+          S.subs.push(childDrawing(id, rec, f, false));
+        });
+        for (var i = 0; i < S.subs.length; i++) {
+          if (S.subs[i].status === 'pending') matchSub(S.subs[i]);
+          if (i % 100 === 99) { showProg(bar(100, 'Matching child drawings to BOM lines · ' + (i + 1) + ' of ' + S.subs.length + '…')); await sleep(0); }
+        }
+        var retries = 0;
+        for (var attempt of retryMatches()) {
+          if (++retries % 100 === 0) {
+            showProg(bar(100, 'Checking remaining child drawings against BOM lines…'));
+            await sleep(0);
+          }
+        }
+        applyDxfs(); suggestAll(); render(); renderSubs(); snapshotUploads();
+        var matched = S.subs.filter(function (x) { return x.status === 'matched'; }).length, children = S.subs.length;
+        var cands = (r.candidates || []).filter(function (c) { return c.n !== mf.n; });
+        showProg('<div class="setprog-t"><span><b>' + esc(job.name) + '</b> · master <b>' + esc(mf.name) + '</b> · ' + matched + ' of ' + children + ' child drawings matched' + (dxfs.length ? ' · ' + S.dxfs.filter(function (x) { return x.lineId; }).length + ' of ' + dxfs.length + ' DXF merged' : '') + '</span>' +
+          (cands.length ? '<select data-setmaster="' + esc(id) + '" aria-label="Use another master drawing"><option value="">Wrong master? Choose…</option>' + cands.map(function (c) { return '<option value="' + c.n + '">' + esc(c.name) + ' (' + c.rows + ' BOM rows)</option>'; }).join('') + '</select>' : '') + '</div>');
+        toast(job.name + ': master ' + mf.name + ', ' + matched + ' of ' + children + ' child drawings matched to their BOM lines' + (matched < children ? '. Pick "Not matched" in the child list to assign the others.' : '.'));
+      } catch (e) { fail(e.message || 'Could not open the drawing set'); }
+    }
+    async function refreshList() {
+      var box = $('#rfqSets'), wrap = $('#rfqSetsBox');
+      if (!box) return;
+      if (!RFQ_FILES.shared()) { wrap.hidden = true; $('#rfqSpRow').classList.add('off'); return; }
+      wrap.hidden = false; $('#rfqSpRow').classList.remove('off');
+      var b; try { b = await api('list'); } catch (e) { box.innerHTML = '<div class="note">' + esc(e.message) + '</div>'; return; }
+      var me = M.me() || {}, admin = me.role === 'admin', busy = false;
+      $('#rfqSetsCount').textContent = b.jobs.length ? '(' + b.jobs.length + ')' : '';
+      box.innerHTML = b.jobs.length ? b.jobs.map(function (j) {
+        var run = ['queued', 'collecting', 'analysing', 'receiving'].indexOf(j.state) >= 0; busy = busy || run;
+        var stateTxt = j.state === 'done' ? (j.total || 0) + ' drawings read' + (j.failed ? ' · ' + j.failed + ' failed' : '') + (j.mainCount ? ' · ' + j.mainCount + ' main drawings · ' + j.childCount + ' child PDFs' : j.masterName ? ' · master ' + j.masterName : '') : run ? progText(j, 0) : j.state === 'failed' ? 'Failed · ' + esc(j.error || '') : esc(j.state);
+        return '<div class="bulk-row"><span><b>' + esc(j.name) + '</b> <span class="chip">' + (j.source === 'sharepoint' ? 'SharePoint' : 'ZIP') + '</span><small>' + (j.counts ? (j.counts.pdf || 0) + ' PDF · ' + (j.counts.dxf || 0) + ' DXF · ' + (j.counts.other || 0) + ' other · ' : '') + esc(whenText(j.at)) + ' · ' + esc(j.byName || j.by || '') + '</small><small>' + (j.state === 'done' ? esc(stateTxt) : stateTxt) + '</small></span><span class="file-acts">' +
+          (j.state === 'done' ? '<button type="button" class="btn ghost sm" data-setopen="' + esc(j.id) + '">Open</button>' : '') +
+          (run && (admin || j.by === me.username) ? '<button type="button" class="btn ghost sm" data-setcancel="' + esc(j.id) + '">Cancel</button>' : '') +
+          ((j.state === 'failed' || j.state === 'cancelled') && j.source === 'zip' && j.canRerun !== false ? '<button type="button" class="btn ghost sm" data-setrerun="' + esc(j.id) + '">Try again</button>' : '') +
+          (admin && !run ? '<button type="button" class="btn ghost sm" data-setdel="' + esc(j.id) + '">Delete</button>' : '') + '</span></div>';
+      }).join('') : '<div class="note">No drawing sets yet.</div>';
+      clearTimeout(listTimer);
+      if (busy && !$('#rfqWorkflow').hidden) listTimer = setTimeout(refreshList, 4000);
+      // after a page reload, keep following my own set that is still being analysed
+      if (!active) { var mine = b.jobs.find(function (j) { return ['queued', 'collecting', 'analysing'].indexOf(j.state) >= 0 && j.by === me.username; }); if (mine) follow({ job: mine }, true).catch(function (e) { fail(e.message); }); }
+    }
+    document.addEventListener('click', async function (e) {
+      var b = e.target.closest && e.target.closest('[data-setcancel],[data-setopen],[data-setdel],[data-setrerun],[data-zipretry],#rfqSpGo'); if (!b) return;
+      try {
+        if (b.hasAttribute('data-zipretry') && retryUpload) return sendZip(retryUpload);
+        if (b.id === 'rfqSpGo') return sharepoint($('#rfqSpUrl').value);
+        if (b.dataset.setopen) return open(b.dataset.setopen, {});
+        if (b.dataset.setcancel) {
+          if (!confirm('Cancel this drawing set?')) return;
+          if (active === b.dataset.setcancel) active = null;
+          if (zipUpload && zipUpload.id === b.dataset.setcancel) { zipUpload.cancelled = true; if (zipUpload.request) zipUpload.request.abort(); }
+          if (retryUpload && retryUpload.id === b.dataset.setcancel) retryUpload = null;
+          await api('cancel', '&id=' + encodeURIComponent(b.dataset.setcancel), {}); showProg(''); return refreshList();
+        }
+        if (b.dataset.setrerun) { var rr = await api('rerun', '&id=' + encodeURIComponent(b.dataset.setrerun), {}); if (lastResults && lastResults.job.id === rr.job.id) lastResults = null; if (confirmReplace(rr.job.name)) return follow(rr).catch(function (x) { fail(x.message); }); return refreshList(); }
+        if (b.dataset.setdel) { if (!confirm('Delete this drawing set and its stored files from the server? RFQs already saved keep their lines, but View of its drawings stops working.')) return; await api('delete', '&id=' + encodeURIComponent(b.dataset.setdel), {}); if (lastResults && lastResults.job.id === b.dataset.setdel) lastResults = null; return refreshList(); }
+      } catch (x) { toast(x.message); }
+    });
+    document.addEventListener('change', function (e) { var t = e.target; if (t.dataset && t.dataset.setmaster && t.value !== '') open(t.dataset.setmaster, { master: Number(t.value), confirmed: !S.lines.some(function (l) { return l.gradeSrc === 'user' || l.rateSrc === 'user'; }) || confirm('Rebuild the lines from ' + t.options[t.selectedIndex].text + '? Your manual edits are replaced.') }); });
+    $('#rfqSetsBox').addEventListener('toggle', function () { if ($('#rfqSetsBox').open) refreshList(); });
+    $('#rfqSpUrl').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); sharepoint(e.target.value); } });
+    var wasShared = null;
+    document.addEventListener('rfq-sync', function () { var sh = RFQ_FILES.shared(); if (sh !== wasShared) { wasShared = sh; refreshList(); } });
+    return { zip: zip, sharepoint: sharepoint, open: open, refreshList: refreshList };
+  })();
 
   /* ---- branch-wise BOM documents ---- */
   function branchList() {
@@ -603,8 +1086,9 @@
   }
 
   /* ---------------- recommendations ---------------- */
-  function suggest(line) {
-    if (!line.kindLocked) line.kind = M.classify(Object.assign({}, line, { children: childrenOf(line.id) }));
+  function suggest(line, kids) {
+    kids = kids || childrenOf(line.id);
+    if (!line.kindLocked) line.kind = M.classify(Object.assign({}, line, { children: kids }));
     var cust = customer(), ctx = { drawingMaterial: S.main && S.main.parsed.meta.material };
     var rec = M.recommendMaterial(cust, line, ctx);
     line.gradeAlt = rec.alternatives || [];
@@ -617,7 +1101,7 @@
     line.rateHist = rr.history ? 'last quoted Rs ' + fmt(rr.history.rate) + ' on ' + rr.history.date + (rr.history.customer ? ' (' + rr.history.customer + ')' : '') : '';
     line.lpp = window.RFQ_LPP ? RFQ_LPP.match(line) : null;
     if (line.rateSrc !== 'user' && line.rateSrc !== 'excel') {
-      var hasKids = childrenOf(line.id).length > 0;
+      var hasKids = kids.length > 0;
       if (line.lpp && useLpp() && !(line.kind === 'ASSY' && hasKids)) {
         var veh = RM_KINDS.indexOf(line.kind) >= 0 ? vehicleRate() : 0;
         line.rate = Math.round((line.lpp.price + veh) * 100) / 100; line.rateSrc = 'suggested';
@@ -630,15 +1114,18 @@
   }
   function useLpp() { try { return localStorage.getItem('rfq.useLpp') !== '0'; } catch (e) { return true; } }
   function vehicleRate() { var v = {}; (M.data().rm || []).forEach(function (r) { var n = num(r.vehicle); if (n != null) v[n] = (v[n] || 0) + 1; }); var k = Object.keys(v).sort(function (a, b) { return v[b] - v[a]; })[0]; return k != null ? +k : 1.5; }
-  function suggestAll() { for (var i = S.lines.length - 1; i >= 0; i--) suggest(S.lines[i]); }
+  function suggestAll() {
+    var byParent = indexChildren(S.lines);
+    for (var i = S.lines.length - 1; i >= 0; i--) suggest(S.lines[i], byParent.get(S.lines[i].id) || []);
+  }
 
   /* ---------------- costing ---------------- */
   function params() { return { ca: baseVal('R_CA'), scrapRate: baseVal('R_SCRAP'), scrapRecovery: baseVal('R_SCRAPREC') }; }
   function compute() {
-    var p = params(), res = {}, ext = {};
+    var p = params(), res = {}, ext = {}, byParent = indexChildren(S.lines);
     S.lines.forEach(function (l) { var parent = l.parentId && ext[l.parentId]; ext[l.id] = (num(l.qty) || 0) * (parent == null ? 1 : parent); });
     for (var i = S.lines.length - 1; i >= 0; i--) {
-      var l = S.lines[i], kids = childrenOf(l.id), c;
+      var l = S.lines[i], kids = byParent.get(l.id) || [], c;
       if (kids.length) {
         var sum = 0, wt = 0, missing = 0;
         kids.forEach(function (k) { var r = res[k.id]; if (r.unit == null) missing++; else sum += r.unit * (num(k.qty) || 0); if (r.wt != null) wt += r.wt * (num(k.qty) || 0); });
@@ -681,6 +1168,14 @@
   }
 
   /* ---------------- rendering ---------------- */
+  var BOM_PAGE_SIZE = 100;
+  function pageRows(rows, page, name) {
+    var last = Math.max(0, Math.ceil(rows.length / BOM_PAGE_SIZE) - 1);
+    page = Math.max(0, Math.min(last, page || 0));
+    var start = page * BOM_PAGE_SIZE, end = Math.min(rows.length, start + BOM_PAGE_SIZE);
+    var controls = last ? '<nav class="subs-pg" aria-label="' + name + '"><button type="button" class="btn ghost sm" data-bom-page="' + (page - 1) + '"' + (!page ? ' disabled' : '') + '>Previous</button> Rows ' + (start + 1) + '–' + end + ' of ' + rows.length + ' <button type="button" class="btn ghost sm" data-bom-page="' + (page + 1) + '"' + (page === last ? ' disabled' : '') + '>Next</button></nav>' : '';
+    return { rows: rows.slice(start, end), page: page, controls: controls };
+  }
   function gradeList() { var g = new Set(); M.data().rm.forEach(function (r) { if (r.grade) g.add(r.grade); }); M.data().usage.forEach(function (u) { if (M.realGrade(u.grade)) g.add(u.grade); }); M.data().customers.forEach(function (c) { if (c.defaultGrade) g.add(c.defaultGrade); }); S.lines.forEach(function (l) { if (M.realGrade(l.grade)) g.add(l.grade); }); return Array.from(g).sort(); }
   function render() {
     var C = compute(), q = $('#rfqSearch').value.toLowerCase(), kf = $('#rfqKindFilter').value;
@@ -689,9 +1184,14 @@
     var t = C.totals, counts = {}; S.lines.forEach(function (l) { counts[l.kind] = (counts[l.kind] || 0) + 1; });
     $('#rfqTiles').innerHTML = [['Lines', S.lines.length], ['Raw material lines', RM_KINDS.reduce(function (a, k) { return a + (counts[k] || 0); }, 0)], ['BOP lines', counts.BOP || 0], ['Sub-assemblies', counts.ASSY || 0], ['Updated from sub drg / Excel', S.lines.filter(function (l) { return l.updated && l.updated.length; }).length], ['Need input', t.missing]].map(function (x) { return '<div class="tile"><div class="k">' + x[0] + '</div><div class="v">' + x[1] + '</div></div>'; }).join('');
     var rows = S.lines.filter(function (l) { return (!kf || l.kind === kf) && (!q || (l.partNo + ' ' + l.desc + ' ' + l.grade).toLowerCase().indexOf(q) >= 0); });
+    var page = pageRows(rows, S.tablePage, 'RFQ lines'); S.tablePage = page.page;
     var cell = function (l, f, val, cls, extra) { var u = (l.updated || []).indexOf(f) >= 0 ? ' upd' : ''; return '<input class="in ' + (cls || '') + u + '" data-f="' + f + '" data-id="' + l.id + '" value="' + esc(val == null ? '' : val) + '"' + (extra || '') + '>'; };
-    var operationFields = function (l) { var candidates=(l.operationCandidates||[]).map(function(x){return Number(x.value).toLocaleString('en-IN')+' mm';}).join(', '), findings=(l.operationFindings||[]).map(function(x){return x.process+': '+x.evidence+(x.page?' (p.'+x.page+')':'');}).join(' · '); return '<div class="operation-fields">' + OP_LENGTHS.map(function (f) { var src = l.operationSources && l.operationSources[f[0]] || ''; return '<label title="' + esc(src || 'No explicitly labelled process length extracted') + '">' + f[1] + cell(l, f[0], l[f[0]], 'num op-length', ' type="number" min="0" step="0.1"') + '</label>'; }).join('') + (findings ? '<small class="operation-candidates">Detected process notes (review): ' + esc(findings) + '</small>' : '') + (candidates ? '<small class="operation-candidates">Other detected dimensions (verify before assigning): ' + esc(candidates) + '</small>' : '') + (l.operationWarnings && l.operationWarnings.length ? '<small class="operation-warning">' + esc(l.operationWarnings.join(' ')) + '</small>' : '') + '</div>'; };
-    var html = rows.length ? '<table><thead><tr><th>Item</th><th>Part no</th><th>Description</th><th>Kind</th><th>Material</th><th class="n">THK</th><th class="n">L / A</th><th class="n">B</th><th class="n">Length</th><th class="n">Qty / assy</th><th class="n">Qty / set</th><th class="n">Wt / pc kg</th><th class="n">Rate</th><th class="n lpp-h" title="From the SAP purchase register - cannot be edited">Last purchase 🔒</th><th class="n">Cost / pc</th><th class="n">Amount / set</th><th></th></tr></thead><tbody>' + rows.map(function (l) {
+    var operationFields = function (line) {
+      return '<div class="operation-fields">' + OP_LENGTHS.map(function (field) {
+        return '<label>' + field[1] + cell(line, field[0], line[field[0]], 'num op-length', ' type="number" min="0" step="0.1"') + '</label>';
+      }).join('') + '</div>';
+    };
+    var html = rows.length ? '<table><thead><tr><th>Item</th><th>Part no</th><th>Description</th><th>Kind</th><th>Material</th><th class="n">THK</th><th class="n">L / A</th><th class="n">B</th><th class="n">Length</th><th class="n">Qty / assy</th><th class="n">Qty / set</th><th class="n">Wt / pc kg</th><th class="n">Rate</th><th class="n lpp-h" title="From the SAP purchase register - cannot be edited">Last purchase 🔒</th><th class="n">Cost / pc</th><th class="n">Amount / set</th><th></th></tr></thead><tbody>' + page.rows.map(function (l) {
       var c = C.rows[l.id], kids = !c.leaf, isRm = RM_KINDS.indexOf(l.kind) >= 0, needRate = c.leaf && c.unit == null;
       var srcChip = l.src === 'main' ? 'Main' + (l.page ? ' p.' + l.page : '') : l.src === 'sub-bom' ? 'Sub BOM' : l.src === 'excel' ? 'Excel' : 'Manual';
       var gradeCls = l.gradeSrc === 'suggested' ? 'sug' : (isRm && !l.grade ? 'miss' : '');
@@ -705,13 +1205,13 @@
         '<td>' + (l.kind === 'BOP' || kids ? '<small>' + (l.kind === 'BOP' ? 'bought-out' : 'see child parts') + '</small>' : cell(l, 'grade', l.grade, gradeCls, ' list="rfqGrades"') + '<small class="' + (l.gradeSrc === 'suggested' ? 'why' : '') + '">' + esc(l.gradeWhy || '') + (l.gradeAlt && l.gradeAlt.length && l.gradeSrc === 'suggested' ? ' · also: ' + esc(l.gradeAlt.join(', ')) : '') + '</small>') + '</td>' +
         '<td>' + (isRm ? cell(l, 'thk', l.thk, 'num') : '') + '</td><td>' + (isRm ? cell(l, 'l', l.l, 'num') : '') + '</td><td>' + (isRm ? cell(l, 'b', l.b, 'num') : '') + '</td><td>' + (isRm && l.kind !== 'PLATE' ? cell(l, 'tubeLg', l.tubeLg, 'num') : '') + '</td>' +
         '<td>' + cell(l, 'qty', l.qty, 'num') + '</td><td class="calc n">' + fmt(c.ext, 0) + '</td>' +
-        '<td>' + (kids ? '<span class="calc">' + fmt(c.wt, 3) + '</span>' : cell(l, 'wt', l.wt, 'num' + (isRm && c.wt == null ? ' miss' : ''), wtPh) + '<small>' + esc(l.wt != null && l.wt !== '' ? l.wtSrc : c.wtSrc) + '</small>') + '</td>' +
+        '<td>' + (l.kind === 'BOP' ? '' : kids ? '<span class="calc">' + fmt(c.wt, 3) + '</span>' : cell(l, 'wt', l.wt, 'num' + (isRm && c.wt == null ? ' miss' : ''), wtPh) + '<small>' + esc(l.wt != null && l.wt !== '' ? l.wtSrc : c.wtSrc) + '</small>') + '</td>' +
         '<td>' + (kids ? '<small>' + esc(l.rateWhy || '') + '</small>' : cell(l, 'rate', l.rate == null ? '' : Math.round(l.rate * 100) / 100, rateCls) + '<small class="' + (l.rateSrc === 'suggested' ? 'why' : '') + '">' + (l.kind === 'BOP' || l.kind === 'ASSY' ? 'Rs/pc · ' : 'Rs/kg · ') + esc(l.rateWhy || '') + (l.rateHist ? ' · ' + esc(l.rateHist) : '') + '</small>') + '</td>' +
         '<td class="lpp-c">' + (kids ? '' : l.lpp ? '<b>' + fmt(l.lpp.price) + '</b><small' + (l.lpp.old ? ' class="due-late"' : '') + '>' + esc(RFQ_LPP.show(l.lpp.date) + ' · ' + l.lpp.vendor + (l.lpp.branch ? ' · ' + l.lpp.branch.replace('UNIT ', 'U') : '')) + '</small><small title="' + esc(l.lpp.desc + (l.lpp.avg12 != null ? ' · 12-month avg Rs ' + l.lpp.avg12 + ' · min ' + l.lpp.min12 + ' max ' + l.lpp.max12 : '') + (l.lpp.prev ? ' · previous Rs ' + l.lpp.prev : '')) + '">' + esc(l.lpp.item) + (l.lpp.prev ? ' · prev ' + fmt(l.lpp.prev) : '') + '</small>' : '<small class="note">no purchase found</small>') + '</td>' +
         '<td class="calc n">' + fmt(c.unit) + (c.missing ? '<small>' + c.missing + ' child missing</small>' : '') + '</td><td class="calc n net">' + (c.unit == null ? '' : fmt(c.unit * c.ext)) + '</td>' +
         '<td><button class="x" data-del="' + l.id + '" title="Delete line" aria-label="Delete line">×</button>' + (kids || l.kind === 'ASSY' ? '<button class="btn ghost sm" data-addchild="' + l.id + '" type="button">+ child</button>' : '') + '</td></tr>';
     }).join('') + '</tbody></table>' : '<div class="empty">' + (S.lines.length ? 'No lines match the filter.' : 'Upload the main drawing, or load a BOM from Excel, or add lines manually.') + '</div>';
-    $('#rfqTable').innerHTML = html;
+    $('#rfqTable').innerHTML = page.controls + html;
     if (window.RFQ_BOMFMT) setTimeout(function () { try { RFQ_BOMFMT.render(); } catch (e) { if (window.console) console.error(e); } }, 0);
     var tile = function (k, v, main) { return '<div class="tile' + (main ? ' main' : '') + '"><div class="k">' + k + '</div><div class="v">' + v + '</div></div>'; };
     $('#rfqSummary').innerHTML = tile('Weight / set (kg)', fmt(t.wt)) + tile('Raw material / set (net of scrap)', fmt(t.rm, 0)) + tile('Bought-out / set', fmt(t.bop, 0)) + (t.other ? tile('Sub-assy priced / set', fmt(t.other, 0)) : '') + tile('Conversion / set', fmt(t.conv, 0)) + tile('Default process costs / set', fmt(t.process, 0)) + tile('Mark-ups (' + fmt(t.markupPct * 100, 1) + '%)', fmt(t.markup, 0)) + tile('Price / set (Rs)', fmt(t.price, 0), true) + tile('Lot of ' + t.lot + ' (Rs)', fmt(t.lotTotal, 0)) + (t.usd ? tile('Price / set (USD)', fmt(t.usd, 0)) : '');
@@ -738,7 +1238,7 @@
     if (f === 'thk' && l.rateSrc === 'suggested') l.rateSrc = '';
     suggest(l); var p = l.parentId && byId(l.parentId); if (p) suggest(p);
   }
-  function deleteLine(id, noAsk) { var l = byId(id); if (!l) return false; var n = descendants(l.id).length; if (!noAsk && n && !confirm('Delete this line and its ' + n + ' child line(s)?')) return false; S.subs.forEach(function (s) { if (s.lineId === l.id) { s.lineId = null; s.status = 'unmatched'; s.why = 'line deleted'; s.manual = true; } }); removeLines([l]); suggestAll(); render(); renderSubs(); return true; }
+  function deleteLine(id, noAsk) { var l = byId(id); if (!l) return false; var n = descendants(l.id).length; if (!noAsk && n && !confirm('Delete this line and its ' + n + ' child line(s)?')) return false; removeLines([l]); refreshSubLinks('line deleted'); suggestAll(); render(); renderSubs(); return true; }
   function addLine(parentId, fields) {
     var p = parentId && byId(parentId), c;
     if (p) { c = newLine(Object.assign({ parentId: p.id, level: p.level + 1, sno: childrenOf(p.id).length + 1, src: 'manual' }, fields || {})); insertAfterBranch(p, [c]); }
@@ -747,6 +1247,7 @@
     suggestAll(); render(); return c.id;
   }
   function bindTable() {
+    $$('#rfqTable [data-bom-page]').forEach(function (b) { b.onclick = function () { S.tablePage = Number(b.dataset.bomPage); render(); }; });
     $$('#rfqTable [data-f]').forEach(function (el) {
       el.onchange = function () {
         applyEdit(el.dataset.id, el.dataset.f, el.value);
@@ -833,7 +1334,7 @@
     var C = compute(), meta = rfqMeta(), t = C.totals, grades = {}, kinds = {};
     S.lines.forEach(function (l) { var r = C.rows[l.id]; if (!r.leaf) return; kinds[l.kind] = (kinds[l.kind] || 0) + 1; if (l.kind !== 'BOP' && l.kind !== 'ASSY' && r.wt != null) { var g = M.realGrade(l.grade) ? l.grade : 'Not set'; grades[g] = (grades[g] || 0) + r.wt * r.ext; } });
     var snapLines = S.lines.map(function (l) { var o = Object.assign({}, l); delete o.snap; return o; });
-    var rec = M.learn({ customer: c.name, rfqNo: meta.rfqNo, mainDrg: meta.drgNo, total: t.price, record: { status: draft ? 'In costing' : 'Quoted', date: meta.date, dueDate: $('#rfqDue').value, owner: $('#rfqOwner').value.trim(), title: meta.title, rev: meta.rev, mainFile: meta.mainFile, lot: t.lot, weight: t.wt, rm: t.rm, bop: t.bop + t.other, conv: t.conv, markup: t.markup, markupPct: t.markupPct, price: t.price, lotTotal: t.lotTotal, missing: t.missing, quoteAmend: (S.quoteDetails && S.quoteDetails.amend) || '', grades: grades, kinds: kinds, subDrawings: S.subs.filter(function (x) { return x.status === 'matched'; }).length, snapshot: { lines: snapLines, conv: num($('#rfqConv').value) || 0, meta: meta, basePrice: S.basePriceSnapshot || captureBasePrice(), quotationDetails: S.quoteDetails, files: fileSnapshot() } },
+    var rec = M.learn({ customer: c.name, rfqNo: meta.rfqNo, mainDrg: meta.drgNo, total: t.price, record: { status: draft ? 'In costing' : 'Quoted', date: meta.date, dueDate: $('#rfqDue').value, owner: $('#rfqOwner').value.trim(), title: meta.title, rev: meta.rev, mainFile: meta.mainFile, lot: t.lot, weight: t.wt, rm: t.rm, bop: t.bop + t.other, conv: t.conv, markup: t.markup, markupPct: t.markupPct, price: t.price, lotTotal: t.lotTotal, missing: t.missing, quoteAmend: (S.quoteDetails && S.quoteDetails.amend) || '', grades: grades, kinds: kinds, subDrawings: S.subs.filter(function (x) { return x.status === 'matched'; }).length, snapshot: { lines: snapLines, conv: num($('#rfqConv').value) || 0, meta: meta, basePrice: BASE_PRICE.rows.length ? captureBasePrice() : S.basePriceSnapshot, quotationDetails: S.quoteDetails, files: fileSnapshot() } },
       lines: S.lines.filter(function (l) { return C.rows[l.id].leaf; }).map(function (l) { return { kind: l.kind, grade: l.grade, partNo: l.partNo, desc: l.desc, thk: l.thk, rate: l.rate, unitCost: C.rows[l.id].unit }; }) });
     $('#rfqNo').value = rec.rfqNo;
     snapshotUploads(rec);
@@ -846,11 +1347,13 @@
   function restore(rec) {
     var snap = rec.snapshot; if (!snap) { toast('This RFQ was saved without its lines.'); return; }
     if (S.lines.length && !confirm('Open ' + rec.rfqNo + '? The lines on the RFQ screen will be replaced.')) return;
-    S.main = null; S.subs = []; S.xl = null; S.xlChild = null; S.bomL1 = null; S.restored = snap.meta || {}; S.basePriceSnapshot = snap.basePrice || null; S.quoteDetails = snap.quotationDetails || null;
+    S.main = null; S.subs = []; S.dxfs = []; S.xl = null; S.xlChild = null; S.bomL1 = null; S.setMains = null; S.restored = snap.meta || {}; S.basePriceSnapshot = snap.basePrice || null; S.quoteDetails = snap.quotationDetails || null;
     S.lines = snap.lines.map(function (l) { return Object.assign({}, l); });
+    S.tablePage = S.bomPage = 0;
     if (snap.files) { S.restored = Object.assign({}, S.restored, { fileRef: snap.files.main || null }); S.subs = restoredSubs(snap.files); S.uploadIds = (snap.files.uploadIds || []).slice(); } else S.uploadIds = [];
     $('#rfqCustomer').value = rec.customer; $('#rfqNo').value = rec.rfqNo; $('#rfqDate').value = rec.date || ''; $('#rfqDue').value = rec.dueDate || ''; $('#rfqOwner').value = rec.owner || ''; $('#rfqLot').value = rec.lot || 1; $('#rfqConv').value = snap.conv || 0;
     $('#rfqMainInfo').innerHTML = '<b>' + esc(S.restored.drgNo || rec.mainDrg || rec.rfqNo) + '</b>' + (S.restored.rev ? ' · Rev ' + esc(S.restored.rev) : '') + (S.restored.title ? ' · ' + esc(S.restored.title) : '') + '<br>Opened from the RFQ register (saved ' + esc(rec.savedDate || '') + '). Upload the drawings again only if they changed.' + (snap.files && snap.files.main ? fileActions('main') : '');
+    renderSetMains();
     renderSubs(); customerHint(); suggestAll(); render(); showTab('rfqWorkflow');
   }
 
@@ -863,6 +1366,12 @@
   function mTable(table, el) {
     var cols = MCOLS[table], list = M.data()[table];
     $(el).innerHTML = list.length ? '<table><thead><tr>' + cols.map(function (c) { return '<th' + (c[3] === 'n' ? ' class="n"' : '') + '>' + esc(c[1]) + '</th>'; }).join('') + '<th></th></tr></thead><tbody>' + list.map(function (r, i) {
+      if (r.source === 'Base price template') {
+        var rate = BASE_PRICE.getValue(r.code), vehicle = BASE_PRICE.getValue('R_VEH');
+        r = Object.assign({}, r);
+        if (Number.isFinite(rate)) r.rate = rate;
+        if (table === 'rm' && Number.isFinite(vehicle)) r.vehicle = vehicle;
+      }
       return '<tr>' + cols.map(function (c) { var v = r[c[0]] == null ? '' : r[c[0]]; if (Array.isArray(c[3])) return '<td><select class="in" data-mt="' + table + '" data-rid="' + r.id + '" data-k="' + c[0] + '">' + c[3].map(function (o) { return '<option' + (o === v ? ' selected' : '') + '>' + o + '</option>'; }).join('') + '</select></td>'; return '<td><input class="in' + (c[3] === 'n' ? ' num' : '') + '" style="min-width:' + c[2] * 9 + 'px" data-mt="' + table + '" data-rid="' + r.id + '" data-k="' + c[0] + '" value="' + esc(v) + '"' + (c[0] === 'defaultGrade' || c[0] === 'grade' ? ' list="rfqGrades"' : '') + '>' + (c[0] === 'name' && r.source ? '' : '') + '</td>'; }).join('') + '<td><button class="x" data-mdel="' + table + '" data-rid="' + r.id + '" aria-label="Delete">×</button>' + (r.updatedBy ? '<small>' + esc(String(r.updatedBy).replace(/^.*\\/, '')) + '</small>' : '') + '</td></tr>';
     }).join('') + '</tbody></table>' : '<div class="empty">No records yet.</div>';
   }
@@ -873,12 +1382,37 @@
     var agg = {}; d.usage.forEach(function (u) { var k = u.customer + '|' + u.kind + '|' + u.grade; if (!agg[k]) agg[k] = { customer: u.customer, kind: u.kind, grade: u.grade, n: 0, last: '' }; agg[k].n++; if (String(u.date) > agg[k].last) agg[k].last = String(u.date); });
     var a = Object.values(agg).sort(function (x, y) { return String(x.customer).localeCompare(String(y.customer)) || y.n - x.n; });
     $('#mUsage').innerHTML = a.length ? '<table><thead><tr><th>Customer</th><th>Part type</th><th>Material grade</th><th class="n">Times used</th><th>Last used</th></tr></thead><tbody>' + a.map(function (x) { return '<tr><td>' + esc(x.customer) + '</td><td>' + esc(x.kind) + '</td><td>' + esc(x.grade) + '</td><td class="n">' + x.n + '</td><td>' + esc(x.last) + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="empty">History builds up when you press “Save to customer history” on the RFQ screen.</div>';
-    $$('#mastersPanel [data-mt]').forEach(function (el) { el.onchange = function () { var rec = M.data()[el.dataset.mt].find(function (x) { return x.id === el.dataset.rid; }), k = el.dataset.k; if (!rec) return; var v = el.value.trim(); rec[k] = ['rate', 'vehicle', 'thkMin', 'thkMax'].indexOf(k) >= 0 ? (v === '' ? null : num(v)) : (k === 'name' ? v.toUpperCase() : v); if (k === 'rate' || k === 'vehicle') { rec.date = M.today(); if (rec.source === 'Base price template') rec.source = 'Manual master override'; } M.save(); setTimeout(function () { fillCustomerList(); renderMasters(); refreshRfq(); }, 0); }; });
+    $$('#mastersPanel [data-mt]').forEach(function (el) {
+      el.onchange = async function () {
+        var table = el.dataset.mt, field = el.dataset.k, rec = M.data()[table].find(function (x) { return x.id === el.dataset.rid; });
+        if (!rec) return;
+        var value = el.value.trim();
+        rec[field] = ['rate', 'vehicle', 'thkMin', 'thkMax'].includes(field) ? (value === '' ? null : num(value)) : (field === 'name' ? value.toUpperCase() : value);
+        if (field === 'rate' || field === 'vehicle') {
+          rec.date = M.today();
+          if (rec.source === 'Base price template') {
+            var otherField = field === 'rate' ? 'vehicle' : 'rate';
+            var live = BASE_PRICE.getValue(otherField === 'rate' ? rec.code : 'R_VEH');
+            if ((table === 'rm' || otherField === 'rate') && Number.isFinite(live)) rec[otherField] = live;
+            rec.source = 'Manual master override';
+          }
+        }
+        M.save();
+        if ((table === 'rm' || table === 'bop') && M.status().shared) {
+          if (!await M.flush()) {
+            toast('Could not save the pricing master change to the server. Check the connection and try again.');
+            return;
+          }
+          toast('Pricing master saved.');
+        }
+        fillCustomerList(); renderMasters(); refreshRfq();
+      };
+    });
     $$('#mastersPanel [data-mdel]').forEach(function (b) { b.onclick = function () { var list = M.data()[b.dataset.mdel], idx = list.findIndex(function (x) { return x.id === b.dataset.rid; }), r = list[idx]; if (!r || !confirm('Delete ' + (r.name || r.code || r.desc || 'this record') + '?')) return; list.splice(idx, 1); M.save(); fillCustomerList(); renderMasters(); refreshRfq(); }; });
     renderBasePrice();
   }
-  function basePriceCanEdit() { var u = M.me(); return !!u && (u.role === 'admin' || !!(u.permissions && u.permissions.base_price_master_edit)); }
-  var bpDraft = {};
+  function basePriceCanEdit() { var u = M.me(); return !!u && u.canEditBasePrice; }
+  var bpDraft = {}, bpSaving = false;
   function bpDisplay(r) { return r.unit === '%' ? (Number(r.rate) * 100).toLocaleString('en-IN', { maximumFractionDigits: 6 }) + '%' : Number(r.rate).toLocaleString('en-IN', { maximumFractionDigits: 8 }); }
   function renderBasePrice() {
     if (!window.BASE_PRICE || !$('#basePriceEditor')) return;
@@ -898,7 +1432,7 @@
       return '<h3 class="sub-h">' + esc(c) + '</h3><table><thead><tr><th>No.</th><th>Item description</th><th>Parameter</th><th class="n">Rate / value</th><th>Unit</th><th>Remarks / source</th><th>Last updated by</th><th>Last updated</th><th>Action</th></tr></thead><tbody>' +
         part.map(function (r) { var value = Object.prototype.hasOwnProperty.call(bpDraft, r.parameterName) ? bpDraft[r.parameterName] : (r.unit === '%' ? (Number(r.rate) * 100) : r.rate);
           return '<tr><td class="n">' + esc(r.serialNumber) + '</td><td>' + esc(r.itemDescription) + '</td><td><code>' + esc(r.parameterName) + '</code></td><td class="n">' +
-            (canEdit ? '<input class="in num bp-rate" data-bp-key="' + esc(r.parameterName) + '" type="number" min="0" step="any" value="' + esc(value) + '">' : esc(bpDisplay(r))) +
+            (canEdit ? '<input class="in num bp-rate" data-bp-key="' + esc(r.parameterName) + '" type="number" min="0" step="any" value="' + esc(value) + '"' + (bpSaving ? ' disabled' : '') + '>' : esc(bpDisplay(r))) +
             '</td><td>' + esc(r.unit) + '</td><td>' + esc(r.remarks) + '</td><td>' + esc(r.updatedBy || 'System defaults') + '</td><td>' + esc(r.updatedAt ? new Date(r.updatedAt).toLocaleString() : '') + '</td><td>' +
             (canEdit ? '<button class="btn ghost sm" data-bp-history="' + esc(r.parameterName) + '" type="button">History</button>' : 'Read only') + '</td></tr>';
         }).join('') + '</tbody></table>';
@@ -920,22 +1454,26 @@
   $('#basePriceSearch').oninput = renderBasePrice; $('#basePriceCategory').onchange = renderBasePrice;
   $('#basePriceCancel').onclick = function () { bpDraft = {}; $('#basePriceReason').value = ''; renderBasePrice(); };
   $('#basePriceSave').onclick = async function () {
+    if (bpSaving || !basePriceCanEdit()) return;
     try {
       var reason = $('#basePriceReason').value.trim(), updates = [];
       Object.keys(bpDraft).forEach(function (key) {
         var r = BASE_PRICE.rows.find(function (x) { return x.parameterName === key; });
         if (!r || bpDraft[key] === '') throw Error('Enter a value for ' + key + '.');
         var display = Number(bpDraft[key]); if (!Number.isFinite(display) || display < 0) throw Error('Enter a valid non-negative number for ' + key + '.');
-        var raw = r.unit === '%' ? display / 100 : display;
+        var raw = r.unit === '%' ? Number((display / 100).toFixed(8)) : display;
         if (raw !== Number(r.rate)) updates.push({ parameterName: r.parameterName, rate: raw });
       });
       if (!updates.length) { toast('No Base Price changes to save.'); return; }
       if (reason.length < 3) throw Error('Enter a reason for the pricing change (at least 3 characters).');
+      bpSaving = true; $('#basePriceSave').disabled = $('#basePriceCancel').disabled = $('#basePriceReason').disabled = true;
+      renderBasePrice();
       await BASE_PRICE.update(updates, reason); bpDraft = {}; $('#basePriceReason').value = '';
-      toast('Base Price Master saved. New quotations will use these values.'); renderBasePrice(); refreshRfq();
+      toast('Base Price Master saved. New quotations will use these values.');
     } catch (e) { toast(e.message); }
+    finally { bpSaving = false; $('#basePriceSave').disabled = $('#basePriceCancel').disabled = $('#basePriceReason').disabled = false; renderBasePrice(); }
   };
-  document.addEventListener('base-price-loaded', function () { if (!$('#mastersPanel').hidden) renderMasters(); });
+  document.addEventListener('base-price-loaded', function () { if (!$('#mastersPanel').hidden) renderMasters(); refreshRfq(); });
   function refreshRfq() { if (S.lines.length) { suggestAll(); render(); } customerHint(); }
   document.addEventListener('lpp-changed', refreshRfq);
   (function () { var cb = document.getElementById('rfqUseLpp'); if (!cb) return; cb.checked = useLpp(); cb.onchange = function () { try { localStorage.setItem('rfq.useLpp', cb.checked ? '1' : '0'); } catch (e) { /* ignore */ } refreshRfq(); }; })();
@@ -960,10 +1498,13 @@
   drop('#rfqChildXlDrop', '#rfqChildXlFile', function (file) { loadExcel(file, 'child'); }, false);
   $('#rfqXlTemplate').onclick = xlTemplate;
   $('#rfqCustomer').addEventListener('change', function () { var c = M.findCustomer(customer()); if (c) $('#rfqCustomer').value = c.name; customerHint(); refreshRfq(); });
-  $('#rfqSearch').oninput = render; $('#rfqKindFilter').onchange = render;
+  $('#rfqSearch').oninput = $('#rfqKindFilter').onchange = function () { S.tablePage = 0; render(); };
   $('#rfqConv').oninput = render; $('#rfqLot').oninput = render;
-  $('#rfqRecalc').onclick = function () { captureBasePrice(); S.lines.forEach(function (l) { if (l.gradeSrc === 'suggested') l.gradeSrc = ''; if (l.rateSrc === 'suggested') l.rateSrc = ''; }); suggestAll(); render(); toast('Latest Base Price Master rates applied. Manually entered values are kept.'); };
-  $('#rfqAddLine').onclick = function () { S.lines.push(newLine({ sno: S.lines.filter(function (l) { return !l.parentId; }).length + 1 })); suggestAll(); render(); };
+  $('#rfqRecalc').onclick = async function () {
+    try { await BASE_PRICE.reload(); toast('Latest Base Price Master rates applied.'); }
+    catch (e) { toast(e.message); }
+  };
+  $('#rfqAddLine').onclick = function () { S.tablePage = Math.floor(S.lines.length / BOM_PAGE_SIZE); addLine(null); };
   var quoteFields = {
     customerName:'qdCustomer', address:'qdAddress', city:'qdCity', state:'qdState', pin:'qdPin', country:'qdCountry',
     contact:'qdContact', phone:'qdPhone', email:'qdEmail', gstin:'qdGstin', number:'qdNumber', date:'qdDate',
@@ -1078,7 +1619,11 @@
   $('#qpEdit').onclick = function () { $('#quotePreviewDialog').close(); openQuoteDetails(); };
   $('#qpRegenerate').onclick = function () { showQuotePreview(false); };
   $('#qpDownload').onclick = async function () {
+    var button = $('#qpDownload');
+    button.disabled = true;
     try {
+      if (M.status().shared && (!await M.flush() || !await M.pull())) throw Error('Could not synchronize the pricing masters. Try downloading again.');
+      suggestAll();
       var blob = await RFQ_QUOTE_OUTPUT.build({ state:S, details:Object.assign({},S.quoteDetails,{generatedBy:(M.me()||{}).name||''}), computed:compute(), basePrice:BASE_PRICE });
       var qd = S.quoteDetails, safe = (qd.customerName+'_'+qd.number+'_'+(qd.amend || 'R00')).replace(/[^A-Za-z0-9._-]+/g,'_').replace(/^_+|_+$/g,'');
       // every generated BOM document gets the next number of its branch series and is stored with that number
@@ -1092,7 +1637,7 @@
     } catch (e) {
       var report = e.report;
       $('#quotePreviewIssues').innerHTML = report ? quoteIssueMarkup(report) : '<p class="status err">' + esc(e.message) + '</p>';
-      $('#qpDownload').disabled = true;
+      button.disabled = !!report;
     }
   };
   // The legacy RFQ print view bypassed the customer details and the final pricing gate.
@@ -1133,12 +1678,13 @@
   var start = (location.hash || '').slice(1);
   function reset() {
     if (S.lines.length && !confirm('Start a new RFQ? Unsaved lines on the RFQ screen will be cleared.')) return;
-    S.main = null; S.subs = []; S.xl = null; S.xlChild = null; S.bomL1 = null; S.lines = []; S.restored = null; S.quoteDetails = null; S.basePriceSnapshot = captureBasePrice(); S.uploadIds = [];
+    S.main = null; S.subs = []; S.dxfs = []; S.xl = null; S.xlChild = null; S.bomL1 = null; S.setMains = null; S.lines = []; S.restored = null; S.quoteDetails = null; S.basePriceSnapshot = captureBasePrice(); S.uploadIds = [];
+    S.tablePage = S.bomPage = 0;
     ['#rfqCustomer', '#rfqNo', '#rfqDue', '#rfqOwner'].forEach(function (k) { $(k).value = ''; });
     $('#rfqDate').value = M.today(); $('#rfqLot').value = 1; $('#rfqConv').value = 0; if (M.currentUser()) $('#rfqOwner').value = M.currentUser();
     $('#rfqMainInfo').textContent = 'No main drawing loaded.'; $('#rfqXlInfo').textContent = 'No Excel loaded.';
     customerHint(); renderSubs(); render(); showTab('rfqWorkflow');
   }
-  window.RFQ_APP = { state: S, render: render, compute: compute, edit: applyEdit, addLine: addLine, deleteLine: deleteLine, byId: byId, restore: restore, reset: reset, showTab: showTab, save: saveHistory, toast: toast, meta: rfqMeta };
+  window.RFQ_APP = { state: S, render: render, compute: compute, edit: applyEdit, addLine: addLine, deleteLine: deleteLine, byId: byId, restore: restore, reset: reset, showTab: showTab, save: saveHistory, toast: toast, meta: rfqMeta, indexChildren: indexChildren, pageRows: pageRows, bomPageSize: BOM_PAGE_SIZE };
   showTab(['rfqDashboard', 'trackerPanel', 'rfqWorkflow', 'iisPanel', 'mastersPanel', 'usersPanel'].indexOf(start) >= 0 ? start : 'rfqDashboard');
 })();
