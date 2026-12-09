@@ -85,7 +85,7 @@
     while (d <= end) { buckets.push({ y: d.getFullYear(), m: d.getMonth(), v: 0, n: 0, won: 0 }); d = new Date(d.getFullYear(), d.getMonth() + 1, 1); }
     list.forEach(function (r) { var x = day(rdate(r)); if (!x) return; var b = buckets.find(function (b) { return b.y === x.getFullYear() && b.m === x.getMonth(); }); if (b) { b.v += lotValue(r); b.n++; if (r.status === 'Won') b.won += lotValue(r); } });
     if (!list.length) return empty(el);
-    var W = 900, H = 230, L = 56, R = 8, T = 18, B = 26, iw = W - L - R, ih = H - T - B;
+    var W = Math.max(600, Math.round(el.clientWidth) || 900), H = 260, L = 56, R = 8, T = 18, B = 26, iw = W - L - R, ih = H - T - B;
     var max = niceMax(Math.max.apply(null, buckets.map(function (b) { return b.v; }))), step = iw / buckets.length, bw = Math.max(4, Math.min(44, step - 2 - step * 0.3));
     var g = '';
     [0, .25, .5, .75, 1].forEach(function (f) { var y = T + ih - f * ih; g += '<line class="' + (f ? 'gridl' : 'base') + '" x1="' + L + '" x2="' + (W - R) + '" y1="' + y + '" y2="' + y + '"/><text x="' + (L - 6) + '" y="' + (y + 4) + '" text-anchor="end">' + compact(max * f) + '</text>'; });
@@ -102,7 +102,7 @@
   /* horizontal bars: items {label, value, text, tip} */
   function hbars(el, items, aria) {
     if (!items.length) return empty(el);
-    var W = 440, LW = 130, VW = 104, row = 26, bh = 14, H = items.length * row + 4, iw = W - LW - VW;
+    var W = Math.max(440, Math.round(el.clientWidth) || 440), LW = 130, VW = 104, row = 26, bh = 14, H = items.length * row + 4, iw = W - LW - VW;
     var max = Math.max.apply(null, items.map(function (i) { return i.value; })) || 1, g = '';
     items.forEach(function (it, k) {
       var y = k * row + 4, w = Math.max(it.value > 0 ? 2 : 0, it.value / max * iw), lab = it.label.length > 20 ? it.label.slice(0, 19) + '…' : it.label;
@@ -118,7 +118,7 @@
     var tot = {}, sum = 0;
     parts.forEach(function (p) { tot[p[1]] = list.reduce(function (a, r) { return a + (Number(r[p[1]]) || 0) * (Number(r.lot) || 1); }, 0); sum += tot[p[1]]; });
     if (!sum) return empty(el, 'Cost break-up appears after RFQs are saved from the RFQ screen.');
-    var W = 440, H = 34, x = 0, g = '', gap = 2, segs = parts.filter(function (p) { return tot[p[1]] > 0; });
+    var W = Math.max(440, Math.round(el.clientWidth) || 440), H = 34, x = 0, g = '', gap = 2, segs = parts.filter(function (p) { return tot[p[1]] > 0; });
     var avail = W - gap * (segs.length - 1);
     segs.forEach(function (p, i) {
       var w = tot[p[1]] / sum * avail, first = i === 0, last = i === segs.length - 1, r = 4;
@@ -204,7 +204,7 @@
     if (!M.data().rfqs.length) { $('#dashTable').innerHTML = '<div class="empty">No RFQs yet. Build one on the <b>RFQ · Main &amp; sub drawings</b> screen and press <b>Save RFQ to register</b>.</div>'; return; }
     $('#dashTable').innerHTML = '<table><thead><tr>' + COLS.map(function (c) { return '<th' + (c[2] ? ' class="n"' : '') + '><button class="sortb" data-sort="' + c[0] + '" type="button" aria-label="Sort by ' + c[1] + '">' + c[1] + (F.sort === c[0] ? (F.dir > 0 ? ' ▲' : ' ▼') : '') + '</button></th>'; }).join('') + '<th></th></tr></thead><tbody>' + rows.map(function (r) {
       var dd = r.dueDate ? days(today, r.dueDate) : null, due = r.dueDate ? '<span class="' + (NOT_SENT.indexOf(r.status) >= 0 && dd < 0 ? 'due-late' : NOT_SENT.indexOf(r.status) >= 0 && dd <= 7 ? 'due-soon' : '') + '">' + esc(r.dueDate) + '</span>' : '—';
-      return '<tr><td><b>' + esc(r.rfqNo) + '</b></td><td>' + esc(r.customer) + '</td><td>' + esc(rdate(r)) + '</td><td>' + due + '</td><td>' + esc(r.owner || '—') + '</td><td>' + esc(r.mainDrg || '—') + (r.title ? '<small style="display:block;color:var(--muted)">' + esc(r.title) + '</small>' : '') + '</td>' +
+      return '<tr><td><b>' + esc(r.rfqNo) + '</b>' + (r.quoteAmend && r.quoteAmend !== 'R00' ? ' <span class="chip" title="Quotation amendment">' + esc(r.quoteAmend) + '</span>' : '') + '</td><td>' + esc(r.customer) + '</td><td>' + esc(rdate(r)) + '</td><td>' + due + '</td><td>' + esc(r.owner || '—') + '</td><td>' + esc(r.mainDrg || '—') + (r.title ? '<small style="display:block;color:var(--muted)">' + esc(r.title) + '</small>' : '') + '</td>' +
         '<td class="n">' + esc(r.lines) + (r.missing ? ' <span class="due-soon" title="unpriced lines">(' + r.missing + ')</span>' : '') + '</td><td class="n">' + inr(r.weight, 1) + '</td><td class="n">' + inr(r.price != null ? r.price : r.total) + '</td><td class="n">' + esc(r.lot || 1) + '</td><td class="n">' + inr(lotValue(r)) + '</td><td class="n">' + (days(r.date, r.quotedDate) == null ? '—' : days(r.date, r.quotedDate)) + '</td>' +
         '<td><select data-status="' + r.id + '" aria-label="Status of ' + esc(r.rfqNo) + '"' + (M.me() && M.me().role === 'viewer' ? ' disabled' : '') + '>' + M.STATUSES.map(function (s) { var lock = M.me() && s !== r.status && (M.APPROVAL_ONLY.indexOf(s) >= 0 || (M.NEEDS_APPROVAL.indexOf(s) >= 0 && !(r.approval && r.approval.state === 'approved'))); return '<option' + (s === r.status ? ' selected' : '') + (lock ? ' disabled' : '') + '>' + s + '</option>'; }).join('') + '</select>' + (r.approval && r.approval.state && r.approval.state !== 'none' ? '<small class="apr ' + r.approval.state + '">' + esc(r.approval.state === 'pending' ? 'awaiting approval' : r.approval.state + ' · ' + (r.approval.decidedName || r.approval.decidedBy || '')) + '</small>' : '') + '</td>' +
         '<td>' + esc(who(r)) + (r.updatedAt ? '<small style="display:block;color:var(--muted)">' + esc(String(r.updatedAt).slice(0, 16).replace('T', ' ')) + '</small>' : '') + '</td>' +
@@ -214,6 +214,7 @@
 
   /* ---------------- render ---------------- */
   function render() {
+    if (window.RFQ_TRACKER && RFQ_TRACKER.overview) { try { RFQ_TRACKER.overview(); } catch (e) { if (window.console) console.error(e); } }
     fillFilters();
     var list = filtered();
     var st = M.status(); $('#dashAsOf').textContent = 'As of ' + M.today() + ' · ' + (st.shared ? 'shared register on the server' : 'RFQs saved in this browser');
@@ -261,6 +262,8 @@
   };
   document.addEventListener('rfq-saved', function () { if (!$('#rfqDashboard').hidden) render(); });
 
+  var rzT = null, rzW = window.innerWidth;
+  window.addEventListener('resize', function () { if (Math.abs(window.innerWidth - rzW) < 40) return; clearTimeout(rzT); rzT = setTimeout(function () { rzW = window.innerWidth; try { render(); } catch (e) { /* panel not ready */ } }, 250); });
   window.RFQ_DASH = { render: render };
   if (!$('#rfqDashboard').hidden) render();
 })();
