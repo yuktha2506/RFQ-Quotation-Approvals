@@ -4,12 +4,13 @@
    backed up or shared. Logic functions are pure and can be tested in Node. */
 const RFQ_MASTERS = (() => {
   'use strict';
+  const drawingCore = typeof CORE !== 'undefined' ? CORE : require('./core.js');
   const KEY = 'rfq.masters.v1', DENS = 7.85;
   const norm = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   const num = (v) => { const n = parseFloat(String(v == null ? '' : v).replace(/,/g, '')); return isFinite(n) ? n : null; };
   const today = () => new Date().toISOString().slice(0, 10);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  const empty = () => ({ version: 1, seeded: false, customers: [], rm: [], bop: [], usage: [], prices: [], rfqs: [], iis: [], iisSpec: [], tracker: [], trackerFmt: [], lpp: [] });
+  const empty = () => ({ version: 1, seeded: false, customers: [], rm: [], bop: [], usage: [], prices: [], rfqs: [], iis: [], iisSpec: [], tracker: [], trackerFmt: [], lpp: [], uploads: [], bomdocs: [] });
   let db = empty();
 
   /* ---------- storage ----------
@@ -17,7 +18,7 @@ const RFQ_MASTERS = (() => {
      Shared mode: when the server answers /api/whoami, every save sends only the records that changed
      (by id) to /api/sync; the server merges them and returns the shared data. Other users' changes
      arrive by polling every 20 s. localStorage keeps a copy so the page still opens if the server is down. */
-  const TABLES = ['customers', 'rm', 'bop', 'usage', 'prices', 'rfqs', 'iis', 'iisSpec', 'tracker', 'trackerFmt', 'lpp'];
+  const TABLES = ['customers', 'rm', 'bop', 'usage', 'prices', 'rfqs', 'iis', 'iisSpec', 'tracker', 'trackerFmt', 'lpp', 'uploads', 'bomdocs'];
   const SYNC = { shared: false, user: '', version: -1, base: null, counter: 0, sentCounter: 0, inflight: false, again: false, timer: null, poll: null, lastOk: null, error: '', seededSent: false };
   const emit = (name, detail) => { try { document.dispatchEvent(new CustomEvent(name, { detail })); } catch (e) { /* node tests */ } };
   function ensureIds() { TABLES.forEach((t) => { db[t].forEach((r) => { if (!r.id) r.id = uid(); }); }); }
@@ -63,7 +64,9 @@ const RFQ_MASTERS = (() => {
     SYNC.inflight = true; const sentAt = SYNC.counter, sentBase = serial();
     emit('rfq-sync', status('saving'));
     try {
-      const res = await http('api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ changes: d.changes, seeded }) });
+      const body = JSON.stringify({ changes: d.changes, seeded });
+      const keepalive = (d.changes.rm || d.changes.bop) && typeof TextEncoder !== 'undefined' && new TextEncoder().encode(body).length <= 60000;
+      const res = await http('api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: !!keepalive });
       if (seeded) SYNC.seededSent = true;
       if (SYNC.counter === sentAt) adopt(res); else { SYNC.base = sentBase; SYNC.version = res.version; SYNC.again = true; }
       if (res.notes && res.notes.length) emit('rfq-notes', res.notes);
@@ -72,12 +75,13 @@ const RFQ_MASTERS = (() => {
     finally { SYNC.inflight = false; if (SYNC.again) { SYNC.again = false; schedule(); } }
   }
   async function pull() {
-    if (!SYNC.shared || SYNC.inflight || diff(SYNC.base).count) return;
+    if (!SYNC.shared || SYNC.inflight || diff(SYNC.base).count) return false;
     try {
       const res = await http('api/data?v=' + SYNC.version);
       if (!res.same && !SYNC.inflight && !diff(SYNC.base).count) adopt(res);
       SYNC.lastOk = new Date(); SYNC.error = ''; emit('rfq-sync', status('ok'));
-    } catch (e) { SYNC.error = e.message; emit('rfq-sync', status('error')); }
+      return true;
+    } catch (e) { SYNC.error = e.message; emit('rfq-sync', status('error')); return false; }
   }
   /* Try the server. On the first shared connection from this browser, records that exist only here
      (made before the server was set up) are uploaded once so nothing is lost. */
@@ -164,29 +168,6 @@ const RFQ_MASTERS = (() => {
     db.seeded = true; save(); return true;
   }
 
-  /* Keep the RM / BOP rows that came from the Base Price Master in step with it. Whenever the Base Price Master is loaded or
-     edited, those rows take the current rate (and vehicle charge). Rows a user entered or changed by hand are never touched. */
-  function syncFromBasePrice(bp) {
-    if (!bp || !bp.values) return false;
-    const vehicle = Number(bp.values.R_VEH);
-    let changed = false;
-    (db.rm || []).forEach((r) => {
-      if (r.source !== 'Base price template' || !Object.prototype.hasOwnProperty.call(bp.values, r.code)) return;
-      const rate = Number(bp.values[r.code]);
-      let rowChanged = false;
-      if (Number.isFinite(rate) && Number(r.rate) !== rate) { r.rate = rate; rowChanged = true; }
-      if (Number.isFinite(vehicle) && Number(r.vehicle) !== vehicle) { r.vehicle = vehicle; rowChanged = true; }
-      if (rowChanged) { r.date = today(); changed = true; }
-    });
-    (db.bop || []).forEach((r) => {
-      if (r.source !== 'Base price template' || !Object.prototype.hasOwnProperty.call(bp.values, r.code)) return;
-      const rate = Number(bp.values[r.code]);
-      if (Number.isFinite(rate) && Number(r.rate) !== rate) { r.rate = rate; r.date = today(); changed = true; }
-    });
-    if (changed) save();
-    return changed;
-  }
-
   function upsert(table, rec, key) {
     const list = db[table];
     const k = norm(rec[key]);
@@ -214,8 +195,12 @@ const RFQ_MASTERS = (() => {
   function classify(line) {
     if (line.kindLocked && line.kind) return line.kind;
     if (line.children && line.children.length) return 'ASSY';
+    if (drawingCore.isBoughtOutDrawingPart(line)) return 'BOP';
     const text = [line.desc, line.remarks, line.size].join(' ');
-    if (BOP_RE.test(text) || (THREAD_RE.test(text) && !/\b(PLATE|PLT|TUBE|PIPE|SHS|RHS|ISMB|ISMC|ANGLE)\b/i.test(text)) || /(^|[-_\/ ])(STD|BOP)([-_\/ ]|$)/i.test(line.partNo || '')) return 'BOP';
+    // A part that arrives with its own drawing (child PDF / zip) is made in-house, even when its name sounds like a purchased item (CABLE RAIL, GREASE NIPPLE COVER)
+    const inHouse = !!(line.subDrg && !/(^|[-_\/ ])(STD|BOP)([-_\/ ]|$)/i.test(line.partNo || ''));
+    const fabricatedCover = line.type === 'PLATE' && /\bGREASE NIPPLE COVER\b/i.test(line.desc || '');
+    if (!inHouse && !fabricatedCover && (BOP_RE.test(text) || (THREAD_RE.test(text) && !/\b(PLATE|PLT|TUBE|PIPE|SHS|RHS|ISMB|ISMC|ANGLE)\b/i.test(text)) || /(^|[-_\/ ])(STD|BOP)([-_\/ ]|$)/i.test(line.partNo || ''))) return 'BOP';
     if (/\b(SUB[- ]?ASSY|SUB[- ]?ASSEMBLY|ASSEMBLY|ASSY|WELDMENT)\b/i.test(line.desc || '')) return 'ASSY';
     if (/\b(DIA|Ø|ROUND|RD|ROD|SHAFT|PIN|BAR)\b/i.test(line.desc || '') && !/\b(FLAT BAR|FLAT)\b/i.test(line.desc || '') && line.type !== 'PLATE' && line.type !== 'TUBE') return 'BAR';
     if (line.type === 'PLATE' || line.type === 'TUBE' || line.type === 'SECTION') return line.type;
@@ -244,12 +229,19 @@ const RFQ_MASTERS = (() => {
   }
   /* weight per piece (kg) and where it came from */
   function unitWeight(line) {
+    if (line.kind === 'BOP') return { wt: null, src: '' };
     if (num(line.wt) != null && line.wt !== '') return { wt: num(line.wt), src: line.wtSrc || 'drawing' };
     if (num(line.bomWt) != null) return { wt: num(line.bomWt), src: 'drawing BOM' };
     const k = line.kind;
     if (k === 'PLATE' && line.thk && line.l && line.b) return { wt: line.l * line.b * line.thk * DENS / 1e6, src: 'estimated from size' };
     if (k === 'BAR') { const b = barDims(line.desc); const len = (b && b.len) || line.tubeLg || line.l; if (b && len) return { wt: Math.PI / 4 * b.dia * b.dia * len * DENS / 1e6, src: 'estimated from size' }; }
-    if (k === 'TUBE' || k === 'SECTION') { const kgm = sectionKgPerM(line.desc); const len = line.tubeLg || line.l; if (kgm && len) return { wt: kgm * len / 1000, src: 'estimated from section' }; }
+    if (k === 'TUBE' || k === 'SECTION') {
+      const tube = drawingCore.rectangularTube(line);
+      const wt = drawingCore.rectangularTubeWeight(tube, 0);
+      if (wt != null) return { wt, src: 'estimated from section' };
+      const kgm = sectionKgPerM(line.desc); const len = line.tubeLg || line.l;
+      if (!tube && kgm && len) return { wt: kgm * len / 1000, src: 'estimated from section' };
+    }
     return { wt: null, src: '' };
   }
 
@@ -308,6 +300,16 @@ const RFQ_MASTERS = (() => {
       return { rec: r, score: s, why };
     }).sort((a, b) => b.score - a.score || String(b.rec.date || '').localeCompare(String(a.rec.date || '')));
   }
+  function rmMasterOverride(line, key) {
+    const thickness = num(line.thk);
+    const best = rmCandidates(line).find(({ rec }) => thickness == null ||
+      ((num(rec.thkMin) == null || thickness >= num(rec.thkMin)) && (num(rec.thkMax) == null || thickness <= num(rec.thkMax))));
+    const matched = best && best.score >= 30 && best.rec.source !== 'Base price template' ? best.rec : null;
+    const override = matched || (key && db.rm.find((r) => norm(r.code) === norm(key) && r.source === 'Manual master override'));
+    if (!override) return null;
+    const rate = num(override.rate);
+    return rate == null ? null : rate + (num(override.vehicle) || 0);
+  }
   const tokens = (s) => {
     const t = String(s || '').toUpperCase().replace(/×/g, 'X');
     const sizes = (t.match(/\bM\d{1,2}(?:\.\d)?(?:\s*X\s*\d+(?:\.\d+)?)?|\b\d+(?:\.\d+)?\s*X\s*\d+(?:\.\d+)?(?:\s*X\s*\d+(?:\.\d+)?)?/g) || []).map(norm);
@@ -361,6 +363,16 @@ const RFQ_MASTERS = (() => {
     const out = { wt: w.wt, wtSrc: w.src, rmWt: null, rmCost: null, scrap: null, unit: null };
     if (line.kind === 'BOP') { out.unit = rate; return out; }
     if (line.kind === 'ASSY') return out;
+    const tube = line.kind === 'TUBE' && drawingCore.rectangularTube(line);
+    if (tube) {
+      const rm = drawingCore.rectangularTubeWeight(tube, ca);
+      out.rmWt = rm;
+      if (rm != null && rate != null) {
+        out.rmCost = rm * rate;
+        if (w.wt != null) { out.scrap = (rm - w.wt) * scrapRate * rec; out.unit = out.rmCost - out.scrap; }
+      }
+      return out;
+    }
     if (w.wt == null) return out;
     let rm = w.wt;
     if (line.kind === 'PLATE' && line.thk && line.l && line.b) rm = (Number(line.l) + ca) * (Number(line.b) + ca) * line.thk * DENS / 1e6;
@@ -451,6 +463,8 @@ const RFQ_MASTERS = (() => {
     return counts;
   }
 
-  return { load, save, data, replace, seedFromTemplate, syncFromBasePrice, setBasePriceProvider, upsert, findCustomer, addCustomer, classify, unitWeight, sectionKgPerM, barDims, recommendMaterial, recommendRate, rmCandidates, bopCandidates, cost, learn, setStatus, STATUSES, connect, status, pull, currentUser, me, flush, approval, logout, changePassword, users, APPROVAL_ONLY, NEEDS_APPROVAL, exportXlsx, importXlsx, norm, num, uid, today, realGrade };
+  /* used by the BOM document register: the server numbers the document and returns the shared data */
+  function adoptServer(res) { if (res && res.data) adopt(res); }
+  return { adoptServer, load, save, data, replace, seedFromTemplate, setBasePriceProvider, upsert, findCustomer, addCustomer, classify, unitWeight, sectionKgPerM, barDims, recommendMaterial, recommendRate, rmCandidates, rmMasterOverride, bopCandidates, cost, learn, setStatus, STATUSES, connect, status, pull, currentUser, me, flush, approval, logout, changePassword, users, APPROVAL_ONLY, NEEDS_APPROVAL, exportXlsx, importXlsx, norm, num, uid, today, realGrade };
 })();
 if (typeof module !== 'undefined') module.exports = RFQ_MASTERS;
