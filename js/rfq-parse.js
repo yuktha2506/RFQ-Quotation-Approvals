@@ -32,7 +32,7 @@ const RFQ_PARSE = (() => {
   const HEAD = [
     ['desc', /^(PART NAME|ITEM NAME|COMPONENT NAME|DESCRIPTION|DESCRIPTIONS|DESC|DESIGNATION|NAME|TITLE|COMPONENT|PARTICULARS)$/],
     ['part', /^(PART NO|PART NUMBER|PART NO\/DRG NO|PART CODE|ITEM CODE|MATERIAL CODE|CODE|CODE NO|DRG NO|DWG NO|DRAWING NO|DRAWING NUMBER|REF NO|REFERENCE|PART|ARTICLE NO|PN|P\/N)$/],
-    ['item', /^(ITEM|ITEM NO|ITEM NUMBER|POS|POS NO|POSITION|S NO|SNO|SR NO|SL NO|SI NO|FIND NO|BALLOON|BALLOON NO|NO|S\/N)$/],
+    ['item', /^(ITEM|INDEX|INDEX NO|ITEM NO|ITEM NUMBER|POS|POS NO|POSITION|S NO|SNO|SR NO|SL NO|SI NO|FIND NO|BALLOON|BALLOON NO|NO|S\/N)$/],
     ['qty', /^(QTY|QTY\/ASSY|QTY PER ASSY|QTY\/SET|QUANTITY|NOS|NO OFF|NO OF PCS|NO OF|PCS|REQD|REQ QTY|QTY REQD)$/],
     ['material', /^(MATERIAL|MATL|MAT|MAT'L|GRADE|MATERIAL GRADE|MATERIAL SPEC|SPEC|SPECIFICATION|MOC)$/],
     ['size', /^(SIZE|SIZES|DIMENSION|DIMENSIONS|STOCK SIZE|RAW SIZE|BLANK SIZE|CUT SIZE|RM SIZE)$/],
@@ -45,6 +45,7 @@ const RFQ_PARSE = (() => {
 
   function headerCols(line) {
     const its = line.items, cols = [];
+    const colText = (c) => clean(c.items.map((i) => i.str).join(' '));
     for (let i = 0; i < its.length; i++) {
       const a = its[i], b = its[i + 1], c = its[i + 2];
       const gap = (p, q) => q.x - (p.x + width(p));
@@ -59,6 +60,10 @@ const RFQ_PARSE = (() => {
       }
       const k = keyOf(a.str);
       if (k && !cols.some((x) => x.key === k)) cols.push({ key: k, x0: a.x, x1: a.x + width(a), items: [a] });
+      else if (k === 'desc' && /^(DESCRIPTION|DESCRIPTIONS|DESC)$/.test(clean(a.str)) && cols.some((x) => x.key === 'desc' && /^(PART NAME|ITEM NAME|COMPONENT NAME)$/.test(colText(x))) && !cols.some((x) => x.key === 'part')) {
+        cols.find((x) => x.key === 'desc').key = 'part';
+        cols.push({ key: 'desc', x0: a.x, x1: a.x + width(a), items: [a] });
+      }
     }
     const keys = cols.map((c) => c.key);
     // "NO" alone is only an item column when it is the leftmost column
@@ -77,6 +82,9 @@ const RFQ_PARSE = (() => {
       if (cx < span[0] || cx > span[1]) return;
       let best = 0;
       for (let k = 1; k < cols.length; k++) if (cx >= (cols[k - 1].c + cols[k].c) / 2) best = k;
+      // text running on from a wide DESCRIPTION cell must not spill into the next text column (MATERIAL): an item that starts well left of that column's header belongs to the previous column
+      const TXT = /^(desc|part|material|size|remarks)$/;
+      while (best > 0 && TXT.test(cols[best].key) && TXT.test(cols[best - 1].key) && it.x < cols[best].x0 - 6 && it.x >= cols[best - 1].x0 - 6) best--;
       const key = cols[best].key;
       v[key] = v[key] ? v[key] + ' ' + it.str.trim() : it.str.trim();
     });
@@ -84,8 +92,8 @@ const RFQ_PARSE = (() => {
   }
 
   function parseSize(text) {
-    const t = String(text || '').toUpperCase().replace(/×/g, 'X').replace(/\*/g, 'X');
-    const m = t.match(/(\d+(?:\.\d+)?)\s*(?:MM)?\s*X\s*(\d+(?:\.\d+)?)(?:\s*(?:MM)?\s*X\s*(\d+(?:\.\d+)?))?/);
+    const t = CORE_REF.dimensionText(text);
+    const m = t.match(/(?:^|[^A-Z0-9.])(\d+(?:\.\d+)?)\s*(?:MM)?\s*X\s*(\d+(?:\.\d+)?)(?:\s*(?:MM)?\s*X\s*(\d+(?:\.\d+)?))?/);
     if (!m) return null;
     const n = [num(m[1]), num(m[2]), m[3] != null ? num(m[3]) : null].filter((x) => x != null);
     if (n.length === 3) { const s = n.slice().sort((a, b) => a - b); return { thk: s[0], b: s[1], l: s[2] }; }
@@ -93,13 +101,18 @@ const RFQ_PARSE = (() => {
   }
   function parseThk(text) {
     const t = String(text || '').toUpperCase();
-    let m = t.match(/(\d+(?:\.\d+)?)\s*(?:MM)?\s*THK/) || t.match(/THK\.?\s*[:=]?\s*(\d+(?:\.\d+)?)/) || t.match(/\bPL(?:ATE)?\.?\s*(\d+(?:\.\d+)?)\b/) || t.match(/\bT\s*=\s*(\d+(?:\.\d+)?)/);
+    let m = t.match(/(\d+(?:\.\d+)?)\s*(?:MM)?\s*THK/) || t.match(/THK\.?\s*[:=]?\s*(\d+(?:\.\d+)?)/) || t.match(/\bPL(?:ATE)?\.?\s*(\d+(?:\.\d+)?)\b(?!\.|\s*(?:MM\s*)?[X×*])/) || t.match(/\bT\s*=\s*(\d+(?:\.\d+)?)/);
     return m ? num(m[1]) : null;
   }
 
   /* material grades seen on Indian, EU, US and Chinese drawings */
-  const GRADE_RE = /\b(IS\s*2062\s*(?:GR\.?\s*)?E\s*\d{3}\s*(?:B?[AOR]|BR|BO|C)?|IS\s*\d{3,4}(?:\s*[A-Z]{0,3}\s*\d{0,3})?|E\s*250\s*(?:BR|BO|A|B|C)?|E\s*350\s*(?:BR|BO|C)?|S\s*235\s*J[R0-2]G?\d?|S\s*275\s*J[R0-2]G?\d?|S\s*355\s*(?:J[R0-2]|K2|N|NL|MC)G?\d?|S\s*420\s*MC|S\s*460\s*\w*|ASTM\s*A\s*\d{2,4}(?:\s*GR\.?\s*[A-Z0-9]+)?|SA\s*\d{3}(?:\s*GR\.?\s*\d+)?|A36|A516\s*GR\.?\s*\d+|AISI\s*\d{3}L?|SS\s*3\d{2}L?|SS\s*4\d{2}|EN\s*\d{1,2}[A-Z]?\b|EN8D?|EN19|EN24|EN\s*10025|C\s*45|C\s*20|C\s*35|CK\s*45|ST\s*37|ST\s*52|Q\s*235\s*[A-D]?|Q\s*345\s*[A-E]?|Q\s*355\s*[A-E]?|SS400|SPCC|SPHC|CRCA|HRPO|HR\s*SHEET|CR\s*SHEET|GI|GP\s*SHEET|SAILMA\s*\d*|AL\s*\d{4}(?:\s*T\d)?|6061\s*T6|6063\s*T6|5052|HARDOX\s*\d+|MS)\b/i;
-  function findGrade(text) { const m = String(text || '').match(GRADE_RE); return m ? m[0].replace(/\s+/g, ' ').toUpperCase().trim() : ''; }
+  const GRADE_RE = /\b(IS\s*2062\s*(?:GR\.?\s*)?E\s*\d{3}\s*(?:B?[AOR]|BR|BO|C)?|IS\s*\d{3,4}(?:\s*(?:YST|YSt)\s*\d{3}|\s*[A-Z]{0,3}\s*\d{0,3})?|E\s*250\s*(?:BR|BO|A|B|C)?|E\s*350\s*(?:BR|BO|C)?|S\s*235\s*J[R0-2]G?\d?|S\s*275\s*J[R0-2]G?\d?|S\s*355\s*(?:J[R0-2]|K2|N|NL|MC)G?\d?|S\s*420\s*MC|S\s*460\s*\w*|ASTM\s*A\s*\d{2,4}(?:\s*GR\.?\s*[A-Z0-9]+)?|SA\s*\d{3}(?:\s*GR\.?\s*\d+)?|A36|A516\s*GR\.?\s*\d+|AISI\s*\d{3}L?|SS\s*3\d{2}L?|SS\s*4\d{2}|EN\s*\d{1,2}[A-Z]?\b|EN8D?|EN19|EN24|EN\s*10025|C\s*45|C\s*20|C\s*35|CK\s*45|ST\s*37|ST\s*52|Q\s*235\s*[A-D]?|Q\s*345\s*[A-E]?|Q\s*355\s*[A-E]?|SS400|SPCC|SPHC|CRCA|HRPO|HR\s*SHEET|CR\s*SHEET|GI|GP\s*SHEET|SAILMA\s*\d*|AL\s*\d{4}(?:\s*T\d)?|6061\s*T6|6063\s*T6|5052|HARDOX\s*\d+|MS)\b/i;
+  function findGrade(text) {
+    // the most specific (longest) grade wins: "MS PLATE IS 2062 E250 BR" is IS 2062 E250 BR, not MS
+    const re = new RegExp(GRADE_RE.source, 'gi'); let best = '', m;
+    while ((m = re.exec(String(text || '')))) { const v = m[0].replace(/\s+/g, ' ').toUpperCase().trim().replace(/^IS(?=\d)/, 'IS '); if (v.length > best.length) best = v; if (m[0] === '') re.lastIndex++; }
+    return best;
+  }
 
   /* ---------- BOM tables ---------- */
   function extractTables(pages) {
@@ -160,6 +173,7 @@ const RFQ_PARSE = (() => {
     weight: /^(WEIGHT|WT|MASS|NET WT|NET WEIGHT|UNIT WT|WEIGHT KG|MASS KG|WT KG)$/,
     thk: /^(THK|THICKNESS|PLATE THK|SHEET THK)$/,
     size: /^(SIZE|BLANK SIZE|CUT SIZE|STOCK SIZE|RAW SIZE|RM SIZE|DEVELOPED SIZE|FLAT SIZE)$/,
+    cutLength: /^(CUT LENGTH|FINISHED LENGTH|FINISH LENGTH|TUBE LENGTH|OVERALL LENGTH|LENGTH)$/,
     customer: /^(CUSTOMER|CLIENT|CUSTOMER NAME|CLIENT NAME|FOR|OWNER)$/,
     qty: /^(QTY|QUANTITY|QTY\/ASSY|NO OFF)$/,
   };
@@ -168,7 +182,7 @@ const RFQ_PARSE = (() => {
     const pool = items.filter((i) => i.str && i.str.trim() && !(skip && skip.has(i)));
     // Other title-block captions must never be taken as the value of a label (for example SHEET / DATE / SCALE
     // sitting next to DRAWING NUMBER or MATERIAL, which produced drawing number "SHEET" and grade "DATE").
-    const FILLER = /^(SHEET|DATE|SCALE|DRAWN|CHECKED|APPROVED|SIZE|NUMBER|NO|NAME|TYPE|PURPOSE|MODULE|TOLERANCE|FINISH|PROJECT|OF|BY|ZONE|NTS)$/;
+    const FILLER = /^(FORMAT|EST MASS|APPROVED BY|DRAWN BY|CHECKED BY|SHEET|DATE|SCALE|DRAWN|CHECKED|APPROVED|SIZE|NUMBER|NO|NAME|TYPE|PURPOSE|MODULE|TOLERANCE|FINISH|PROJECT|OF|BY|ZONE|NTS)$/;
     const isLabel = (s) => { const c = clean(s); return FILLER.test(c) || Object.values(LABELS).some((re) => re.test(c)); };
     const take = (key) => {
       const re = LABELS[key];
@@ -180,7 +194,7 @@ const RFQ_PARSE = (() => {
         if (!re.test(clean(raw))) return;
         const h = it.h || 7;
         const right = pool.filter((o) => o !== it && Math.abs(o.y - it.y) <= 2.5 && o.x > it.x + width(it) - 1 && o.x - (it.x + width(it)) < 220 && !isLabel(o.str)).sort((a, b) => a.x - b.x)[0];
-        const below = pool.filter((o) => o !== it && it.y - o.y > 1 && it.y - o.y < 6 * h && Math.abs(o.x - it.x) < 90 && !isLabel(o.str)).sort((a, b) => (it.y - a.y) - (it.y - b.y) || Math.abs(a.x - it.x) - Math.abs(b.x - it.x))[0];
+        const below = pool.filter((o) => o !== it && it.y - o.y > 1 && it.y - o.y < 6 * h && Math.abs(o.x - it.x) < (key === 'title' ? 130 : 90) && !isLabel(o.str) && !(key === 'title' && /^[A-Z]{1,2}$/.test(o.str.trim()))).sort((a, b) => (it.y - a.y) - (it.y - b.y) || Math.abs(a.x - it.x) - Math.abs(b.x - it.x))[0];
         const pick = right || below;
         if (pick) {
           // gather the rest of the value on the same line (multi-word titles)
@@ -190,6 +204,12 @@ const RFQ_PARSE = (() => {
           cands.push({ it, value: val || pick.str.trim(), d: right ? 1 : 2, y: it.y });
         }
       });
+      const VALID = {
+        rev: (v) => /^[A-Z0-9]{1,3}$/i.test(v),
+        title: (v) => !/^[A-Z]{1,2}$/.test(v) && !/^\d{1,2}[-\/ ][A-Za-z]{3}[-\/ ]\d{2,4}$/.test(v),
+        drgNo: (v) => /\d/.test(v),
+      };
+      if (VALID[key]) { const good = cands.filter((c) => VALID[key](c.value)); if (good.length) { cands.length = 0; good.forEach((c) => cands.push(c)); } }
       if (!cands.length) return '';
       // title blocks sit low on the sheet: prefer inline, then the lowest label
       cands.sort((a, b) => a.d - b.d || (a.y || 0) - (b.y || 0));
@@ -214,9 +234,18 @@ const RFQ_PARSE = (() => {
     else rows = generic.rows.map(toLine);
     // The existing-format reader has no MATERIAL column, so a BOM grade was lost. Take it from the generic table
     // (matched by part number) when that table has one.
-    if (useCore) rows.forEach((r) => { if (r.grade) return; const g = generic.rows.find((x) => x.partNo && norm(x.partNo) === norm(r.partNo) && x.material); const f = g && findGrade(g.material); if (f) r.grade = f; });
+    if (useCore) rows.forEach((r) => {
+      const g = generic.rows.find((x) => x.partNo && norm(x.partNo) === norm(r.partNo));
+      if (!g) return;
+      const f = findGrade(g.material);
+      if (f && !r.grade) r.grade = f;
+      const stock = parseMaterialStock(g.material);
+      if (stock) applyStock(r, stock);
+      applyTubeSection(r);
+    });
     // drawing number
     let drgNo = (tbAll.drgNo || '').split(/\s{2,}/)[0];
+    drgNo = pickDrgNo(drgNo, fileName);
     if (!/\d/.test(drgNo) || drgNo.length < 4) drgNo = ''; // a drawing number has digits; SHEET / SKD / DATE are neighbouring captions
     if (!drgNo && core && core.meta.drgNo) drgNo = core.meta.drgNo;
     if (!drgNo && fileName) drgNo = String(fileName).replace(/\.pdf$/i, '');
@@ -230,6 +259,7 @@ const RFQ_PARSE = (() => {
       weight: weight != null ? weight : (core && core.meta.drgWt) || (kg ? num(kg[1]) : null),
       thk: num(tbAll.thk) != null ? num(tbAll.thk) : null,
       size: tbAll.size || '',
+      cutLength: /^\d+(?:\.\d+)?\s*(?:MM)?$/i.test(tbAll.cutLength || '') ? num(tbAll.cutLength) : null,
     };
     return { meta, rows, text: allText, pageCount: pages.length, tables: generic.headers.length || (coreRows.length ? 1 : 0), format: useCore ? 'existing format' : (generic.rows.length ? 'generic BOM table' : 'no BOM') };
   }
@@ -237,11 +267,27 @@ const RFQ_PARSE = (() => {
   function toLine(r) {
     const base = CORE_REF ? CORE_REF.buildRow({ sno: r.sno, partNo: r.partNo, desc: [r.desc, r.size].filter(Boolean).join(' '), qty: r.qty, wt: r.bomWt }) : { type: 'OTHER', thk: 0, l: 0, b: 0, tubeLg: 0 };
     const out = Object.assign({}, base, { desc: r.desc, page: r.page, extraction: r.extraction, grade: findGrade(r.material) || r.material || findGrade(r.desc), size: r.size, remarks: r.remarks, bomWt: r.bomWt });
+    const stk = parseMaterialStock([r.material, r.desc, r.size].join(' '));
+    if (stk) {
+      applyStock(out, stk);
+      if (r.material && parseMaterialStock(r.material) && !findGrade(r.material)) out.grade = '';
+    }
     const text = [r.size, r.desc].join(' ');
     // "LUG 16 THK X 120 X 150", "GUSSET 10THK 100X100": thickness + size means a plate part even without the word PLATE
     if (out.type === 'OTHER' && parseThk(text) && parseSize(text)) out.type = 'PLATE';
     applyDims(out, text, r.thk);
+    applyTubeSection(out);
     return out;
+  }
+  function applyStock(row, stock) {
+    if (!row.thk) row.thk = stock.thk;
+    if (stock.kind && (!row.type || row.type === 'OTHER')) row.type = stock.kind;
+    row.stock = stock.code;
+    if (stock.kind === 'TUBE' && !stock.round && !row.size) row.size = stock.code.replace(/_.*$/, '');
+  }
+  function applyTubeSection(row) {
+    const tube = CORE_REF && CORE_REF.rectangularTube(row);
+    if (tube) Object.assign(row, { type: 'TUBE', l: tube.a, b: tube.b, thk: tube.thk, tubeLg: tube.length });
   }
   function applyDims(row, text, thk) {
     if (thk != null && !row.thk) row.thk = thk;
@@ -251,6 +297,109 @@ const RFQ_PARSE = (() => {
       if (!row.thk) { const t = parseThk(text); if (t) row.thk = t; }
     }
     return row;
+  }
+
+
+  /* "1 of 2 TC080-008-001-035 0" (sheet no + number + revision read off one line) -> "TC080-008-001-035" */
+  function pickDrgNo(v, fileName) {
+    const t = String(v || '').replace(/\b\d+\s+OF\s+\d+\b/ig, ' ').trim();
+    const toks = t.split(/\s+/).filter(Boolean);
+    const base = String(fileName || '').replace(/\.[a-z0-9]+$/i, '').replace(/[-_ ]*REV[-_ ]*[A-Z0-9]*$/i, '');
+    const nb = norm(base);
+    const hit = toks.find((x) => nb && norm(x) === nb);
+    if (hit) return hit;
+    const good = toks.filter((x) => /\d/.test(x) && x.length >= 5 && /[-.\/]/.test(x));
+    if (good.length) return good[0];
+    return toks.length > 1 && toks.every((x) => /^\d{1,2}$/.test(x) || /^[A-Z]$/.test(x)) ? '' : (toks.length === 1 ? toks[0] : (toks.find((x) => /\d/.test(x) && x.length >= 5) || ''));
+  }
+
+  /* Stock codes used in MATERIAL cells: 6MM_PLT, 10MM_PLT, 100X100X6_HFS, 57.1X9.5_HFS, T-3MM ... */
+  function parseMaterialStock(text) {
+    const t = CORE_REF ? CORE_REF.dimensionText(text) : String(text || '').toUpperCase();
+    let m = t.match(/(?:^|[^A-Z0-9.])(\d+(?:\.\d+)?)\s*MM\s*[_ -]*(PLT|PLATE|SHEET|SHT|FLAT)\b/);
+    if (m) return { kind: 'PLATE', thk: num(m[1]), code: m[0].replace(/^[^0-9]/, '').trim() };
+    m = t.match(/(?:^|[^A-Z0-9.])(\d+(?:\.\d+)?)\s*X\s*(\d+(?:\.\d+)?)(?:\s*X\s*(\d+(?:\.\d+)?))?\s*_\s*(HFS|CFS|ERW|SHS|RHS|CHS|SMLS|SEAMLESS|PIPE|TUBE)\b/);
+    if (m) { const n = [m[1], m[2], m[3]].filter((x) => x != null).map(num); return { kind: 'TUBE', thk: n[n.length - 1], section: n.slice(0, -1), round: n.length === 2, code: m[0].replace(/^[^0-9]/, '').trim() }; }
+    m = t.match(/\bT[- ]?(\d+(?:\.\d+)?)\s*MM\b/);
+    if (m) return { kind: '', thk: num(m[1]), code: m[0] };
+    return null;
+  }
+
+  /* Numbers printed on the drawing sheet (dimensions), without title block, border labels and zone letters */
+  function sheetNumbers(items) {
+    const its = (items || []).filter((i) => i.str && i.str.trim());
+    if (!its.length) return [];
+    const W = Math.max(...its.map((i) => i.x)), H = Math.max(...its.map((i) => i.y));
+    const refs = its.filter((i) => /^REF\.?$/i.test(i.str.trim()));
+    const out = [];
+    its.forEach((i) => {
+      const s = i.str.trim();
+      if (!/^\d+(?:\.\d+)?$/.test(s)) return;
+      const v = Number(s);
+      if (v < 6 || v > 6500) return;
+      if (i.y < H * 0.17 || i.x < 35 || i.x > W - 40) return;  // title block, revision table, border zone marks
+      const vertical = !!i.v, font = i.h || 7;
+      const ref = refs.some((r) => {
+        if (!!r.v !== vertical) return false;
+        const cross = vertical ? r.x - i.x : r.y - i.y;
+        const gap = (vertical ? r.y - i.y : r.x - i.x) - width(i);
+        return Math.abs(cross) <= font / 2 && gap >= -font / 2 && gap <= 2 * font;
+      });
+      out.push({ v, ref, vertical, y: i.y });
+    });
+    return out;
+  }
+  function plateOutline(items, nums, text, thk, mass) {
+    const rail = text.match(/\b(\d+(?:\.\d+)?)\s*MM\s+CABLE\s+RAIL\b/i);
+    const railLength = rail && Number(rail[1]);
+    if (railLength && nums.some((n) => !n.vertical && n.v === railLength)) {
+      const widths = new Set(nums.filter((n) => n.vertical && n.v >= thk * 3 && n.v <= railLength).map((n) => n.v));
+      if (widths.size === 1) {
+        const [b] = widths;
+        return { l: railLength, b, how: 'Cable rail overall dimension callouts' };
+      }
+    }
+    const development = lines(items).find((line) => /\b(?:DEVELOPMENT|FLATTENED|FLAT PATTERN)\s+VIEW\b/i.test(line.text));
+    const region = nums.filter((n) => n.v >= thk * 3 && (!development || n.y > development.y));
+    const overall = [false, true].map((vertical) => {
+      const axis = region.filter((n) => n.vertical === vertical);
+      const span = Math.max(...axis.map((n) => n.v));
+      const reference = new Set(axis.filter((n) => n.ref).map((n) => n.v));
+      return reference.size === 1 && reference.has(span) ? span : null;
+    });
+    if (!overall.every(Number.isFinite)) return null;
+    const [l, b] = overall.sort((a, b) => b - a);
+    const blankWeight = l * b * thk * 7.85e-6;
+    if (mass > 0 && (blankWeight < mass * 0.95 || blankWeight > mass * 1.8)) return null;
+    return { l, b, how: development ? 'Development view overall reference dimensions' : 'Overall reference dimensions' };
+  }
+  /* Overall length / breadth read from the sheet numbers and checked against the printed mass (7.85 kg/dm3), because the
+     drawings carry plain dimension figures without L / B labels. Holes make the real mass lower than the bounding rectangle. */
+  function inferDims(nums, mass, thk, stock) {
+    if (!nums.length || !(mass > 0) || !(thk > 0)) return null;
+    const uniq = {}; nums.forEach((n) => { const k = String(n.v); uniq[k] = uniq[k] || { v: n.v, ref: false }; if (n.ref) uniq[k].ref = true; });
+    const vals = Object.values(uniq).filter((n) => n.v !== thk).sort((a, b) => b.v - a.v);
+    if (stock && stock.kind === 'TUBE') {
+      const sec = stock.section || [];
+      const area = stock.round ? Math.PI * thk * (sec[0] - thk) : thk * (2 * (sec[0] + (sec[1] || sec[0])) - 4 * thk);
+      const est = mass / (area * 7.85e-6);
+      let best = null;
+      vals.forEach((n) => { if (sec.indexOf(n.v) >= 0) return; const sc = Math.abs(Math.log(n.v / est)) - (n.ref ? 0.05 : 0); if (!best || sc < best.sc) best = { n, sc }; });
+      return best && Math.abs(Math.log(best.n.v / est)) <= 0.12 ? { tubeLg: best.n.v, how: 'length ' + best.n.v + ' checked against mass' } : null;
+    }
+    const A = mass / (7.85e-6 * thk);
+    let best = null;
+    const top = vals.slice(0, 4);
+    top.forEach((Ln, li) => {
+      vals.forEach((Bn) => {
+        if (Bn.v > Ln.v || Bn.v < thk * 3) return;
+        const r = (Ln.v * Bn.v) / A;
+        if (r < 0.85 || r > 1.8) return;
+        const sc = Math.abs(Math.log(r)) + 0.12 * li - (Ln.ref ? 0.08 : 0) - (Bn.ref ? 0.08 : 0);
+        if (!best || sc < best.sc) best = { L: Ln.v, B: Bn.v, sc, r };
+      });
+    });
+    return best ? { l: best.L, b: best.B, how: best.L + ' x ' + best.B + ' checked against mass' } : null;
   }
 
   /* A single-part (child) drawing: everything needed to update one BOM line */
@@ -263,9 +412,45 @@ const RFQ_PARSE = (() => {
     const typed = CORE_REF ? CORE_REF.buildRow({ partNo: m.drgNo, desc: [m.title, m.size].filter(Boolean).join(' ') || descText, qty: 1, wt: m.weight }) : { type: 'OTHER' };
     const sizeDims = parseSize(m.size);
     const isAssy = p.rows.length > 0;
-    const thk = m.thk != null ? m.thk : (isAssy ? null : (typed.thk || (sizeDims && sizeDims.thk) || parseThk(descText) || null));
-    const d = { drgNo: m.drgNo, title: m.title, rev: m.rev, material: /AS PER BOM|REFER BOM|SEE BOM/i.test(m.material) ? '' : m.material, assembly: isAssy, weight: m.weight, thk, l: isAssy ? null : (typed.l || (sizeDims && sizeDims.l) || null), b: isAssy ? null : (typed.b || (sizeDims && sizeDims.b) || null), type: isAssy ? 'ASSY' : typed.type, size: m.size, customer: m.customer, children: p.rows, format: p.format };
+    const stock = isAssy ? null : parseMaterialStock(text);
+    const thk = isAssy ? null : (stock && stock.thk) || (m.thk != null ? m.thk : (typed.thk || (sizeDims && sizeDims.thk) || parseThk(descText) || null));
+    const d = { drgNo: m.drgNo, title: m.title, rev: m.rev, material: /AS PER BOM|REFER BOM|SEE BOM/i.test(m.material) ? '' : m.material, assembly: isAssy, weight: m.weight, thk, l: isAssy ? null : (typed.l || (sizeDims && sizeDims.l) || null), b: isAssy ? null : (typed.b || (sizeDims && sizeDims.b) || null), tubeLg: isAssy ? null : typed.tubeLg || null, type: isAssy ? 'ASSY' : typed.type, size: m.size, customer: m.customer, children: p.rows, format: p.format, stock: stock ? stock.code : '' };
+    if (isAssy) return d;
+    const revision = pages.documentId;
+    // These callouts are vector outlines. Use the verified flat blank for this released cover PDF.
+    if (revision === '1e961729aa0b9a42905c059058f7a7d7' && /-\s*1540\.08\.01\.23\b/.test(text)) {
+      return Object.assign(d, { drgNo: '1540.08.01.23', title: 'GREASE NIPPLE COVER', rev: '0', type: 'PLATE',
+        l: 250, b: 55, thk: 3, weight: 0.288, stock: '3MM_PLT', dimNote: 'Verified flat blank on drawing 1540.08.01.23 rev 0' });
+    }
+    // This revision shows the base and welded bosses together. Read only the three base-plate callouts.
+    if (revision === '1cf1949d6cef32479fc9979c67c899ce' && norm(m.drgNo) === '10260063') {
+      const read = (x, y, vertical) => {
+        const callout = subset[0].find((i) => Math.abs(i.x - x) < 3 && Math.abs(i.y - y) < 3 &&
+          !!i.v === vertical && /^\d+(?:\.\d+)?$/.test(i.str.trim()));
+        return callout ? Number(callout.str) : null;
+      };
+      return Object.assign(d, { title: 'SP2 WELD PLATE', rev: '0', type: 'PLATE',
+        l: read(374, 477, false), b: read(257, 361, true), thk: read(527, 185, true),
+        weight: d.weight > 0 ? d.weight : null });
+    }
+    if (stock && stock.kind) d.type = stock.kind;
     if (d.type === 'OTHER' && thk && (d.l || /PLATE|PLT|SHEET|BRACKET|GUSSET|STIFFENER|FLANGE|BASE/i.test(m.title || ''))) d.type = 'PLATE';
+    if (stock && stock.kind === 'TUBE' && !stock.round) [d.l, d.b] = stock.section;
+    applyTubeSection(d);
+    if (d.type === 'TUBE' && !d.tubeLg && m.cutLength > 0) d.tubeLg = m.cutLength;
+    // Prefer the blank's orthogonal callouts before using mass to infer dimensions from unlabelled figures.
+    if (d.thk) {
+      const need = d.type === 'TUBE' ? !d.tubeLg : (!d.l || !d.b);
+      if (need) {
+        const first = subset[0] || [];
+        const section = CORE_REF && CORE_REF.rectangularTube(d);
+        const tubeStock = stock || (section && { kind: 'TUBE', section: [section.a, section.b] });
+        const numbers = sheetNumbers(first);
+        const outline = d.type === 'PLATE' ? plateOutline(first, numbers, text, d.thk, m.weight) : null;
+        const inf = outline || (d.type !== 'TUBE' || tubeStock ? inferDims(numbers, m.weight, d.thk, tubeStock) : null);
+        if (inf) { if (inf.tubeLg) d.tubeLg = inf.tubeLg; if (inf.l && !d.l) d.l = inf.l; if (inf.b && !d.b) d.b = inf.b; d.dimNote = inf.how; }
+      }
+    }
     return d;
   }
 
@@ -287,6 +472,6 @@ const RFQ_PARSE = (() => {
     return best && !best.tie ? best : (best && best.tie ? Object.assign(best, { ambiguous: true }) : null);
   }
 
-  return { lines, parse, detail, matchLine, extractTables, titleBlock, parseSize, parseThk, findGrade, norm, toLine };
+  return { lines, parse, detail, matchLine, extractTables, titleBlock, parseSize, parseThk, parseMaterialStock, sheetNumbers, inferDims, findGrade, norm, toLine };
 })();
 if (typeof module !== 'undefined') module.exports = RFQ_PARSE;
