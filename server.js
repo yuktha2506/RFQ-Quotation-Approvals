@@ -1,20 +1,3 @@
-/* RFQ & Quotation Approvals - web server, secure login and shared data API. No packages needed (Node 14+).
-   Usage:  node server.js            -> http://localhost:8080
-           node server.js 3000       -> http://localhost:3000
-   HOST=0.0.0.0 lets other PCs open it directly; behind IIS keep HOST=127.0.0.1 (web.config.shared).
-
-   Secure access: every page and file except the login screen needs a signed-in user.
-   Users live in DATA_DIR/users.json (scrypt-hashed passwords, never sent to browsers). On first start an
-   administrator is created:  user "Admin", password "S1L1C0N"  (change it under Users after first sign-in).
-   Roles: admin (everything + users), approver (approves quotations up to an amount limit),
-          estimator (enquiries, costing, sends for approval), viewer (read only).
-
-   API
-     POST /api/login {username,password}   POST /api/logout   GET /api/whoami   POST /api/password {current,next}
-     GET  /api/data?v=<n>                  POST /api/sync {changes,seeded}
-     POST /api/approval {id, action: request|approve|reject|recall, comment}
-     GET  /api/users                        POST /api/users {action: save|delete, user, password}   (admin)
-   Files in DATA_DIR (default ./data): rfq-data.json, users.json, audit.log, backups/ (daily, 60 kept). */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -35,8 +18,10 @@ const MAX_BODY = 40 * 1024 * 1024;
 const COOKIE = 'rfq_sid';
 const BASE_PRICE_DEFAULTS = require(path.join(ROOT, 'templates', 'base-price-master-defaults.json')).parameters;
 
-const TABLES = ['customers', 'rm', 'bop', 'usage', 'prices', 'rfqs'];
-const NATURAL_KEY = { customers: 'name', rm: 'code', bop: 'code' };
+const TABLES = ['customers', 'rm', 'bop', 'usage', 'prices', 'rfqs', 'iis', 'iisSpec', 'tracker', 'trackerFmt', 'lpp', 'uploads', 'bomdocs'];
+const BUILD = '2026.12.09-drawset-protocol';
+const NATURAL_KEY = { customers: 'name', rm: 'code', bop: 'code', iis: 'iisNo', iisSpec: 'code', tracker: 'key', trackerFmt: 'key', lpp: 'item', uploads: 'hash' };
+const IIS_FINAL = ['Accepted', 'Accepted under deviation', 'Rejected'];
 const ROLES = ['admin', 'approver', 'estimator', 'viewer'];
 const NEEDS_APPROVAL = ['Submitted', 'Negotiation', 'Won', 'Lost'];
 const APPROVAL_ONLY = ['Pending approval', 'Approved', 'Rejected'];
@@ -68,7 +53,12 @@ function loadUsers() {
   try { users = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); }
   catch (e) { if (e.code !== 'ENOENT') throw e; users = { users: [] }; }
   if (!users.users.length) {
-    const h = hashPw('S1L1C0N');
+    const pw = process.env.INITIAL_ADMIN_PASSWORD || crypto.randomBytes(9).toString('base64').replace(/[+/=]/g, '').slice(0, 10);
+    const h = hashPw(pw);
+    if (!process.env.INITIAL_ADMIN_PASSWORD) {
+      try { fs.writeFileSync(path.join(DATA_DIR, 'FIRST-ADMIN-PASSWORD.txt'), 'User ID: Admin\r\nPassword: ' + pw + '\r\nSign in, change the password (menu at top right), then delete this file.\r\n'); } catch (e) { /* folder not writable */ }
+      console.log('First administrator password: ' + pw + '  (also in ' + path.join(DATA_DIR, 'FIRST-ADMIN-PASSWORD.txt') + ')');
+    }
     users.users.push({ id: crypto.randomUUID(), username: 'Admin', name: 'Admin', role: 'admin', limit: null, active: true, salt: h.salt, hash: h.hash, created: new Date().toISOString(), defaultPassword: true });
     atomicWrite(USERS_FILE, users);
     console.log('Created the first administrator: user "Admin". Change its password after signing in.');
@@ -76,9 +66,7 @@ function loadUsers() {
   return users;
 }
 const publicUser = (u) => ({ id: u.id, username: u.username, name: u.name || u.username, role: u.role, limit: u.limit == null ? null : u.limit, active: u.active !== false, email: u.email || '', created: u.created, lastLogin: u.lastLogin || null, defaultPassword: !!u.defaultPassword, permissions: { base_price_master_edit: !!(u.permissions && u.permissions.base_price_master_edit) } });
-// The three operational roles can maintain the shared master and price list.
-// Keep the explicit permission for any other role granted by an administrator.
-const canEditBasePrice = (u) => !!u && (['admin', 'approver', 'viewer'].includes(u.role) || !!(u.permissions && u.permissions.base_price_master_edit));
+const canEditBasePrice = (u) => !!u && (u.role === 'admin' || u.role === 'estimator' || !!(u.permissions && u.permissions.base_price_master_edit));
 const findUser = (name) => loadUsers().users.find((u) => uname(u.username) === uname(name));
 
 /* ---------------- sessions & login throttling ---------------- */
@@ -108,6 +96,31 @@ function loadStore() {
   try { store = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); }
   catch (e) { if (e.code !== 'ENOENT') throw e; store = { version: 0, updatedAt: null, data: { seeded: false } }; }
   TABLES.forEach((t) => { if (!Array.isArray(store.data[t])) store.data[t] = []; });
+  // One-time load of last purchase prices shipped with this build (templates/lpp-seed.json, from the SAP register).
+  if (!Array.isArray(store.data.lpp) || (!store.data.lpp.length && !store.lppSeeded)) {
+    try {
+      const seed = JSON.parse(fs.readFileSync(path.join(ROOT, 'templates', 'lpp-seed.json'), 'utf8'));
+      if (Array.isArray(seed.lpp) && seed.lpp.length) {
+        const now = nowIso(); store.data.lpp = seed.lpp.map((r) => Object.assign({}, r, { createdBy: 'System (SAP register seed)', updatedBy: 'System (SAP register seed)', updatedAt: now }));
+        store.lppSeeded = seed.source || true; store.version = Number(store.version || 0) + 1; store.updatedAt = now; writeStore();
+        console.log('Loaded last purchase prices: ' + store.data.lpp.length + ' items from ' + (seed.source || 'seed'));
+      }
+    } catch (e) { if (e.code !== 'ENOENT') console.log('Last purchase price seed not loaded: ' + e.message); }
+  }
+  // One-time load of the RFQ tracker workbook shipped with this build (templates/tracker-seed.json).
+  // Runs only while the tracker is empty; afterwards the tracker is maintained in the app.
+  if (!store.data.tracker.length && !store.trackerSeeded) {
+    try {
+      const seed = JSON.parse(fs.readFileSync(path.join(ROOT, 'templates', 'tracker-seed.json'), 'utf8'));
+      if (Array.isArray(seed.tracker) && seed.tracker.length) {
+        const now = nowIso();
+        store.data.trackerFmt = (seed.trackerFmt || []).map((f) => Object.assign({}, f, { createdBy: 'System (tracker seed)', updatedBy: 'System (tracker seed)', updatedAt: now }));
+        store.data.tracker = seed.tracker.map((r) => Object.assign({}, r, { createdBy: 'System (tracker seed)', updatedBy: 'System (tracker seed)', updatedAt: now }));
+        store.trackerSeeded = seed.source || true; store.version = Number(store.version || 0) + 1; store.updatedAt = now; store.updatedBy = 'System (tracker seed)';
+        writeStore(); console.log('Loaded RFQ tracker seed: ' + store.data.tracker.length + ' enquiries in ' + store.data.trackerFmt.length + ' registers');
+      }
+    } catch (e) { if (e.code !== 'ENOENT') console.log('Tracker seed not loaded: ' + e.message); }
+  }
   // One-time seed. Existing database values are always retained.
   if (!Array.isArray(store.data.basePrice) || !store.data.basePrice.length) {
     store.data.basePrice = BASE_PRICE_DEFAULTS.map((r) => Object.assign({ id: r.parameterName, createdAt: nowIso(), updatedAt: nowIso(), updatedBy: 'System defaults', version: 1 }, r));
@@ -132,7 +145,7 @@ function writeStore() {
   }
 }
 const norm = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-const label = (r) => r.rfqNo || r.name || r.code || r.partNo || r.id;
+const label = (r) => r.rfqNo || r.iisNo || r.enqNo || r.sheetName || r.name || r.code || r.partNo || r.id;
 const lotValue = (r) => r.lotTotal != null ? Number(r.lotTotal) : (Number(r.price != null ? r.price : r.total) || 0) * (Number(r.lot) || 1);
 const nowIso = () => new Date().toISOString();
 
@@ -153,29 +166,60 @@ function guardRfq(prev, rec, user, notes) {
   }
   return rec;
 }
+/* IIS decisions belong to QA: only approvers / administrators can accept or reject a receipt, and a decided IIS is locked. */
+function guardIis(prev, rec, user, notes) {
+  const qa = user.role === 'admin' || user.role === 'approver';
+  if (prev && prev.locked && user.role !== 'admin') { notes.push((prev.iisNo || 'IIS') + ': already decided and locked; only an administrator can change it'); return prev; }
+  const before = prev ? prev.decision || 'Pending' : 'Pending', after = rec.decision || 'Pending';
+  rec.decidedBy = prev ? prev.decidedBy : undefined; rec.decidedName = prev ? prev.decidedName : undefined; rec.decidedAt = prev ? prev.decidedAt : undefined; rec.locked = prev ? !!prev.locked : false;
+  if (after !== before) {
+    if (IIS_FINAL.indexOf(after) >= 0 && !qa) { rec.decision = before; notes.push((rec.iisNo || 'IIS') + ': only an approver or administrator (QA) can set ' + after); }
+    else if (IIS_FINAL.indexOf(after) >= 0) {
+      if (after === 'Rejected' && !String(rec.ncrNo || '').trim()) { rec.decision = before; notes.push((rec.iisNo || 'IIS') + ': enter an NCR number before rejecting'); }
+      else if (after === 'Accepted under deviation' && !String(rec.remarks || '').trim()) { rec.decision = before; notes.push((rec.iisNo || 'IIS') + ': write the deviation in Remarks before accepting under deviation'); }
+      else { rec.decidedBy = user.username; rec.decidedName = user.name || user.username; rec.decidedAt = nowIso(); rec.locked = true; }
+    } else { rec.decidedBy = undefined; rec.decidedName = undefined; rec.decidedAt = undefined; rec.locked = false; }
+  }
+  return rec;
+}
 function applyChanges(changes, user, seeded) {
   const s = loadStore(), now = nowIso(), log = [], notes = [];
-  const canMasters = ['admin', 'approver', 'viewer'].includes(user.role);
+  const canMasters = user.role === 'admin' || user.role === 'approver';
   TABLES.forEach((t) => {
     const c = changes && changes[t]; if (!c) return;
-    if ((t === 'rm' || t === 'bop') && !canMasters) { if ((c.upsert || []).length || (c.delete || []).length) notes.push('Only administrators, approvers and viewers can change ' + (t === 'rm' ? 'raw-material' : 'BOP') + ' rates'); return; }
+    if (t === 'bomdocs') return; // BOM document register is numbered and written only by /api/bomdoc
+    const existingPriceRowsOnly = user.role === 'estimator' && (t === 'rm' || t === 'bop');
+    if ((t === 'rm' || t === 'bop' || t === 'iisSpec' || t === 'lpp') && !canMasters && !existingPriceRowsOnly) { if ((c.upsert || []).length || (c.delete || []).length) notes.push('Only approvers and administrators can change ' + (t === 'rm' ? 'raw-material rates' : t === 'bop' ? 'BOP rates' : t === 'lpp' ? 'last purchase prices (load the SAP register)' : 'the IIS specification master')); return; }
+    if (t === 'lpp' && (c.upsert || []).some((r) => r && r.src !== 'import')) { notes.push('Last purchase prices come only from the SAP register import and cannot be edited'); c.upsert = (c.upsert || []).filter((r) => r && r.src === 'import'); }
     const list = s.data[t];
     (Array.isArray(c.delete) ? c.delete : []).forEach((id) => {
       const i = list.findIndex((r) => r.id === id); if (i < 0) return;
+      if (existingPriceRowsOnly) { notes.push('Only approvers and administrators can delete pricing master records.'); return; }
       if (t === 'rfqs' && user.role !== 'admin' && list[i].createdBy !== user.username) { notes.push('Only the creator or an administrator can delete ' + label(list[i])); return; }
+      if (t === 'iis' && user.role !== 'admin' && (list[i].locked || list[i].createdBy !== user.username)) { notes.push('Only the creator (before the QA decision) or an administrator can delete ' + label(list[i])); return; }
+      if ((t === 'tracker' || t === 'trackerFmt') && !canMasters && list[i].createdBy !== user.username) { notes.push('Only the creator, an approver or an administrator can delete ' + label(list[i])); return; }
       if (t !== 'usage' && t !== 'prices') log.push({ table: t, op: 'delete', id, key: label(list[i]) });
       list.splice(i, 1);
     });
-    (Array.isArray(c.upsert) ? c.upsert : []).forEach((rec) => {
+    const ups = Array.isArray(c.upsert) ? c.upsert : [], bulk = ups.length > 50, k = NATURAL_KEY[t];
+    let byId = null, byKey = null;
+    if (bulk) { byId = new Map(); byKey = new Map(); list.forEach((r, j) => { byId.set(r.id, j); if (k && norm(r[k])) byKey.set(norm(r[k]), j); }); }
+    let bulkAdd = 0, bulkUpd = 0;
+    ups.forEach((rec) => {
       if (!rec || typeof rec !== 'object' || !rec.id) return;
-      let i = list.findIndex((r) => r.id === rec.id);
-      const k = NATURAL_KEY[t];
-      if (i < 0 && k && norm(rec[k])) i = list.findIndex((r) => norm(r[k]) === norm(rec[k]));
+      let i = bulk ? (byId.has(rec.id) ? byId.get(rec.id) : -1) : list.findIndex((r) => r.id === rec.id);
+      if (i < 0 && k && norm(rec[k])) i = bulk ? (byKey.has(norm(rec[k])) ? byKey.get(norm(rec[k])) : -1) : list.findIndex((r) => norm(r[k]) === norm(rec[k]));
+      if (i < 0 && existingPriceRowsOnly) { notes.push('Only approvers and administrators can add pricing master records.'); return; }
       let out = Object.assign({}, rec, { updatedBy: user.username, updatedAt: now });
+      if ((t === 'rm' || t === 'bop') && i >= 0 && list[i].source === 'Base price template' &&
+          (out.rate !== list[i].rate || (t === 'rm' && out.vehicle !== list[i].vehicle))) out.source = 'Manual master override';
       if (t === 'rfqs') out = guardRfq(i >= 0 ? list[i] : null, out, user, notes);
-      if (i >= 0) { out.id = list[i].id; out.createdBy = list[i].createdBy || out.createdBy; list[i] = out; if (t !== 'usage' && t !== 'prices') log.push({ table: t, op: 'update', id: out.id, key: label(out) }); }
-      else { out.createdBy = user.username; list.push(out); if (t !== 'usage' && t !== 'prices') log.push({ table: t, op: 'add', id: out.id, key: label(out) }); }
+      if (t === 'iis') out = guardIis(i >= 0 ? list[i] : null, out, user, notes);
+      const quiet = t === 'usage' || t === 'prices' || bulk;
+      if (i >= 0) { out.id = list[i].id; out.createdBy = list[i].createdBy || out.createdBy; list[i] = out; bulkUpd++; if (!quiet) log.push({ table: t, op: 'update', id: out.id, key: label(out) }); }
+      else { out.createdBy = user.username; list.push(out); bulkAdd++; if (bulk) { byId.set(out.id, list.length - 1); if (k && norm(out[k])) byKey.set(norm(out[k]), list.length - 1); } if (!quiet) log.push({ table: t, op: 'add', id: out.id, key: label(out) }); }
     });
+    if (bulk && t !== 'usage' && t !== 'prices') log.push({ table: t, op: 'bulk', id: '-', key: bulkAdd + ' added, ' + bulkUpd + ' updated' });
   });
   if (seeded && canMasters) s.data.seeded = true;
   s.version += 1; s.updatedAt = now; s.updatedBy = user.username;
@@ -227,14 +271,108 @@ function readBody(req) {
     req.on('error', reject);
   });
 }
+function readRaw(req, limit) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', (c) => { size += c.length; if (size > limit) { reject(httpErr(413, 'File is larger than ' + Math.round(limit / 1048576) + ' MB')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+/* Attachments (customer RFQ e-mails, drawings, specifications) are kept in DATA_DIR/attachments/<id>/ */
+const ATT_DIR = path.join(DATA_DIR, 'attachments');
+const ATT_MAX = 25 * 1024 * 1024;
+const DRAWING_MAX = 100 * 1024 * 1024; // drawing PDFs uploaded on the RFQ screen
+const ATT_EXT = /\.(msg|eml|pdf|xlsx|xlsm|xls|csv|docx|doc|pptx|txt|zip|7z|rar|png|jpe?g|gif|bmp|tiff?|dwg|dxf|step|stp|igs|iges|x_t|sldprt|sldasm|prt)$/i;
+const ATT_TYPES = { '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.txt': 'text/plain; charset=utf-8', '.eml': 'message/rfc822', '.msg': 'application/vnd.ms-outlook', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+async function attachApi(req, res, user) {
+  const q = new URL(req.url, 'http://x').searchParams, fid = String(q.get('fid') || '');
+  if (req.method === 'POST') {
+    if (user.role === 'viewer') return sendJson(res, 403, { error: 'Your user is read-only.' });
+    if (!/octet-stream/i.test(req.headers['content-type'] || '')) return sendJson(res, 415, { error: 'File upload expected' });
+    const name = path.basename(String(q.get('name') || '')).replace(/[\u0000-\u001f<>:"|?*\\/]+/g, '_').slice(0, 180);
+    if (!name || !ATT_EXT.test(name)) return sendJson(res, 400, { error: 'File type not allowed: ' + (name || '(no name)') + '. Allowed: e-mail (.msg, .eml), PDF, Office, images, CAD (.dwg, .dxf, .step, .igs), zip.' });
+    const buf = await readRaw(req, /^drawing/.test(String(q.get('rec') || '')) ? DRAWING_MAX : ATT_MAX);
+    const id = crypto.randomUUID(), dir = path.join(ATT_DIR, id);
+    fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'file.bin'), buf);
+    const meta = { fid: id, name, size: buf.length, by: user.username, at: nowIso(), rec: String(q.get('rec') || '').slice(0, 60) };
+    fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta));
+    audit(user.username, [{ table: 'attachments', op: 'upload', id, key: name + ' (' + buf.length + ' bytes)' }]);
+    return sendJson(res, 200, meta);
+  }
+  if (!/^[0-9a-f-]{36}$/.test(fid)) return sendJson(res, 400, { error: 'Bad attachment id' });
+  const dir = path.join(ATT_DIR, fid);
+  let meta; try { meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8')); } catch (e) { return sendJson(res, 404, { error: 'Attachment not found' }); }
+  if (req.method === 'GET') {
+    const ext = path.extname(meta.name).toLowerCase(), inline = q.get('view') === '1' && /^\.(pdf|png|jpe?g|gif|txt)$/.test(ext);
+    res.writeHead(200, { 'Content-Type': ATT_TYPES[ext] || 'application/octet-stream', 'Content-Length': meta.size, 'Content-Disposition': (inline ? 'inline' : 'attachment') + "; filename*=UTF-8''" + encodeURIComponent(meta.name), 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store', 'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox" });
+    return fs.createReadStream(path.join(dir, 'file.bin')).pipe(res);
+  }
+  if (req.method === 'DELETE') {
+    if (user.role === 'viewer' || (user.role === 'estimator' && meta.by !== user.username)) return sendJson(res, 403, { error: 'Only the person who attached the file, an approver or an administrator can remove it.' });
+    fs.rmSync(dir, { recursive: true, force: true });
+    audit(user.username, [{ table: 'attachments', op: 'delete', id: fid, key: meta.name }]);
+    return sendJson(res, 200, { ok: true });
+  }
+  return sendJson(res, 405, { error: 'Method not allowed' });
+}
+/* BOM documents: every generated quotation / BOM workbook gets the next number of its branch's series for the
+   financial year (April-March), e.g. U1/BOM/2026-27/0001, and is kept in
+   DATA_DIR/bom-documents/<branch>/<financial year>/<number> <file name>.xlsx. */
+const BOMDOC_DIR = path.join(DATA_DIR, 'bom-documents');
+const BOMDOC_MAX = 40 * 1024 * 1024;
+function branchCode(b) {
+  const t = String(b || '').toUpperCase().trim(), m = t.match(/^UNIT\s*(\d+)$/);
+  if (m) return 'U' + m[1];
+  if (/ADDITIVE/.test(t)) return 'AM';
+  return (t.match(/[A-Z0-9]+/g) || ['BR']).map((w) => /^\d+$/.test(w) ? w : w[0]).join('').slice(0, 6) || 'BR';
+}
+function finYear(d) { const y = d.getFullYear(), m = d.getMonth(); const s = m >= 3 ? y : y - 1; return s + '-' + String((s + 1) % 100).padStart(2, '0'); }
+const safeSeg = (x) => String(x || '').replace(/[\u0000-\u001f<>:"|?*\\/]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 120) || 'x';
+async function bomdocApi(req, res, user) {
+  const q = new URL(req.url, 'http://x').searchParams, s = loadStore();
+  if (req.method === 'POST') {
+    if (user.role === 'viewer') return sendJson(res, 403, { error: 'Your user is read-only.' });
+    if (!/octet-stream/i.test(req.headers['content-type'] || '')) return sendJson(res, 415, { error: 'File upload expected' });
+    const branch = String(q.get('branch') || '').trim().toUpperCase().slice(0, 40);
+    if (!branch) return sendJson(res, 400, { error: 'Choose the branch (unit) for this BOM document.' });
+    const name = path.basename(String(q.get('name') || 'BOM.xlsx')).replace(/[\u0000-\u001f<>:"|?*\\/]+/g, '_').slice(0, 150);
+    if (!/\.xlsx$/i.test(name)) return sendJson(res, 400, { error: 'Only .xlsx BOM documents are stored.' });
+    const buf = await readRaw(req, BOMDOC_MAX);
+    const fy = finYear(new Date()), code = branchCode(branch);
+    const seq = s.data.bomdocs.filter((d) => d.branch === branch && d.fy === fy).reduce((m, d) => Math.max(m, Number(d.seq) || 0), 0) + 1;
+    const docNo = code + '/BOM/' + fy + '/' + String(seq).padStart(4, '0');
+    const dir = path.join(BOMDOC_DIR, safeSeg(branch), fy), fileName = docNo.replace(/\//g, '-') + ' ' + name;
+    fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, fileName), buf);
+    const rec = { id: crypto.randomUUID(), docNo, branch, branchCode: code, fy, seq, fileName, file: path.join(safeSeg(branch), fy, fileName), size: buf.length,
+      rfqNo: String(q.get('rfqNo') || '').slice(0, 60), quoteNo: String(q.get('quoteNo') || '').slice(0, 60), amend: String(q.get('amend') || '').slice(0, 10),
+      customer: String(q.get('customer') || '').slice(0, 120), drgNo: String(q.get('drgNo') || '').slice(0, 80), by: user.username, byName: user.name || user.username, at: nowIso(), createdBy: user.username };
+    s.data.bomdocs.push(rec); s.version += 1; s.updatedAt = nowIso(); s.updatedBy = user.username; writeStore();
+    audit(user.username, [{ table: 'bomdocs', op: 'add', id: rec.id, key: docNo + ' ' + name }]);
+    return sendJson(res, 200, { doc: rec, version: s.version, data: s.data });
+  }
+  if (req.method === 'GET') {
+    const id = String(q.get('id') || ''), d = s.data.bomdocs.find((x) => x.id === id);
+    if (!d) return sendJson(res, 404, { error: 'BOM document not found' });
+    const full = path.join(BOMDOC_DIR, d.file);
+    if (!full.startsWith(BOMDOC_DIR + path.sep) || !fs.existsSync(full)) return sendJson(res, 404, { error: 'The stored file for ' + d.docNo + ' is missing.' });
+    res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(d.fileName), 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store' });
+    return fs.createReadStream(full).pipe(res);
+  }
+  return sendJson(res, 405, { error: 'Method not allowed' });
+}
 async function jsonBody(req) {
   if (!/json/i.test(req.headers['content-type'] || '')) throw httpErr(415, 'JSON expected'); // also blocks cross-site form posts
   try { return JSON.parse((await readBody(req)) || '{}'); } catch (e) { if (e.code) throw e; throw httpErr(400, 'Bad JSON'); }
 }
-const me = (u) => Object.assign(publicUser(u), { shared: true });
+const me = (u) => Object.assign(publicUser(u), { shared: true, canEditBasePrice: canEditBasePrice(u) });
 
 async function api(req, res, rel) {
   try {
+    // IIS setup checks this route before sign-in. It exposes only the API version.
+    if (rel === '/api/drawset' && req.method === 'GET' && new URL(req.url, 'http://x').searchParams.get('op') === 'version') {
+      return sendJson(res, 200, { protocol: DRAWSETS.protocol });
+    }
     if (rel === '/api/login' && req.method === 'POST') {
       const b = await jsonBody(req), ip = clientIp(req), key = 'u:' + uname(b.username);
       const wait = Math.max(throttled(key), throttled('ip:' + ip));
@@ -279,7 +417,10 @@ async function api(req, res, rel) {
         return sendJson(res, 200, { dxf: dxf.toString('base64') });
       } finally { fs.rmSync(job, { recursive: true, force: true }); }
     }
-    if (rel === '/api/whoami' && req.method === 'GET') return sendJson(res, 200, Object.assign(me(u), { user: user.name, login: user.username }));
+    if (rel === '/api/attach') return await attachApi(req, res, user);
+    if (rel === '/api/bomdoc') return await bomdocApi(req, res, user);
+    if (rel === '/api/drawset') return await DRAWSETS.handle(req, res, user);
+    if (rel === '/api/whoami' && req.method === 'GET') return sendJson(res, 200, Object.assign(me(u), { user: user.name, login: user.username, build: BUILD, tables: TABLES }));
     if (rel === '/api/base-price' && req.method === 'GET') {
       const s = loadStore();
       return sendJson(res, 200, { rows: s.data.basePrice, version: s.basePriceVersion });
@@ -332,16 +473,8 @@ async function api(req, res, rel) {
       return sendJson(res, 200, { version: s.version, updatedAt: s.updatedAt, updatedBy: s.updatedBy, data: s.data, user: user.name });
     }
     if (rel === '/api/sync' && req.method === 'POST') {
-      const b = await jsonBody(req), changes = b.changes || {};
-      // Viewers may maintain shared material and bought-out components at the
-      // user's request, but remain read-only for customers, RFQs and history.
-      if (u.role === 'viewer') {
-        const forbidden = Object.keys(changes).filter((t) => !['rm', 'bop'].includes(t) &&
-          ((changes[t] && Array.isArray(changes[t].upsert) && changes[t].upsert.length) ||
-           (changes[t] && Array.isArray(changes[t].delete) && changes[t].delete.length)));
-        if (forbidden.length || b.seeded) return sendJson(res, 403, { error: 'Viewers can edit raw-material and bought-out component masters only.' });
-      }
-      const r = applyChanges(changes, u, !!b.seeded);
+      if (u.role === 'viewer') return sendJson(res, 403, { error: 'Your user is read-only.' });
+      const b = await jsonBody(req), r = applyChanges(b.changes || {}, u, !!b.seeded);
       return sendJson(res, 200, { version: r.s.version, updatedAt: r.s.updatedAt, data: r.s.data, notes: r.notes });
     }
     if (rel === '/api/approval' && req.method === 'POST') {
@@ -383,6 +516,9 @@ async function api(req, res, rel) {
 }
 
 /* ---------------- server ---------------- */
+/* drawing sets: 1,000+ drawings from a ZIP or a SharePoint link, analysed on the server (server-drawset.js) */
+const DRAWSETS = require('./server-drawset.js')({ ROOT, DATA_DIR, sendJson, audit, readBody });
+
 http
   .createServer((req, res) => {
     let rel;
@@ -397,7 +533,7 @@ http
     if (!file.startsWith(ROOT + path.sep) && file !== ROOT) { res.writeHead(403); return res.end('Forbidden'); }
     if (file.startsWith(DATA_DIR + path.sep) || file === DATA_DIR) { res.writeHead(404); return res.end('Not found'); }
     const name = path.basename(file);
-    if (name === 'server.js' || name === 'package.json' || /^web\.config/.test(name) || name.startsWith('.') || /\.(ps1|cmd|bat|log|md)$/i.test(name)) { res.writeHead(404); return res.end('Not found'); }
+    if (/^server[\w.-]*\.js$/.test(name) || name === 'package.json' || /^web\.config/.test(name) || name.startsWith('.') || /\.(ps1|cmd|bat|log|md)$/i.test(name)) { res.writeHead(404); return res.end('Not found'); }
     const relFromRoot = '/' + path.relative(ROOT, file).split(path.sep).join('/');
     if (!PUBLIC.has(relFromRoot) && !sessionUser(req)) {
       if (/\.html$/i.test(file)) {
@@ -417,7 +553,7 @@ http
   })
   .listen(PORT, HOST, () => {
     loadStore(); loadUsers();
-    console.log('RFQ & Quotation Approvals running at http://' + (HOST === '0.0.0.0' ? 'localhost' : HOST) + ':' + PORT + '/');
+    console.log('Build ' + BUILD); console.log('RFQ & Quotation Approvals running at http://' + (HOST === '0.0.0.0' ? 'localhost' : HOST) + ':' + PORT + '/');
     console.log('Data folder: ' + DATA_DIR + ' (data version ' + store.version + ', ' + users.users.length + ' user' + (users.users.length === 1 ? '' : 's') + ')');
     console.log('Press Ctrl+C to stop.');
   });
