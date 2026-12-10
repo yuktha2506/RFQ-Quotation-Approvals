@@ -19,7 +19,7 @@ const COOKIE = 'rfq_sid';
 const BASE_PRICE_DEFAULTS = require(path.join(ROOT, 'templates', 'base-price-master-defaults.json')).parameters;
 
 const TABLES = ['customers', 'rm', 'bop', 'usage', 'prices', 'rfqs', 'iis', 'iisSpec', 'tracker', 'trackerFmt', 'lpp', 'uploads', 'bomdocs'];
-const BUILD = '2026.12.10-plasma-cutting';
+const BUILD = '2026.12.10-plasma-hole-layer';
 const NATURAL_KEY = { customers: 'name', rm: 'code', bop: 'code', iis: 'iisNo', iisSpec: 'code', tracker: 'key', trackerFmt: 'key', lpp: 'item', uploads: 'hash' };
 const IIS_FINAL = ['Accepted', 'Accepted under deviation', 'Rejected'];
 const ROLES = ['admin', 'approver', 'estimator', 'viewer'];
@@ -371,7 +371,7 @@ async function api(req, res, rel) {
   try {
     // IIS setup checks this route before sign-in. It exposes only the API version.
     if (rel === '/api/drawset' && req.method === 'GET' && new URL(req.url, 'http://x').searchParams.get('op') === 'version') {
-      return sendJson(res, 200, { protocol: DRAWSETS.protocol });
+      return sendJson(res, 200, { protocol: DRAWSETS.protocol, measurementVersion: DRAWSETS.measurementVersion });
     }
     if (rel === '/api/login' && req.method === 'POST') {
       const b = await jsonBody(req), ip = clientIp(req), key = 'u:' + uname(b.username);
