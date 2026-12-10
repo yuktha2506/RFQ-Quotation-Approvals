@@ -10,6 +10,18 @@ change it immediately). Full guide: `docs\RFQ-MODULE.md`.
 sign-in. On the IIS server, install Node.js LTS plus the IIS add-ons URL Rewrite and Application Request
 Routing, then **double-click `SETUP-SECURE.bat`** in the site folder (click Yes for administrator rights).
 
+## Update 2026-12-10
+
+- **BOSS is a BOM part.** Parts described as BOSS / BOSSES are now treated as made-in-house BOM items (raw material,
+  scrap, plasma cutting etc.) and no longer as bought-outs. Other bought-out rules are unchanged.
+- **Live formulas in the exported quotation workbook.** The calculated cells on each assembly sheet are now Excel
+  formulas instead of pasted numbers: drawing weight total (N), RM weight per piece (O, plate and SHS/RHS tube), RM weight
+  total (P), RM rate (Q), RM cost (R), scrap weight / value (S, T), net RM cost (U), the section totals, the PART COST and
+  its "pending" note. `2 MAIN` weights and the customer-quote weights now link to the assembly-sheet totals.
+  A new **RATES** sheet (last tab) holds the Base Price Master values the formulas use (cutting allowance, density,
+  plate / SHS / I-beam rates, vehicle, scrap, cutting, welding, blast, paint): correct a value there, or a thickness,
+  size, quantity or rate on a row, and everything recalculates. Manual / master-override RM rates stay as typed values.
+
 ## Update 2026-12-05
 
 - **Incoming inspection (IIS)** tab: inspection plan from a won quotation, IIS sheets in the F-IIS-01 (raw material) and
@@ -114,7 +126,7 @@ Invoke-RestMethod 'http://127.0.0.1:8090/api/drawset?op=version'
 ```
 
 Use the configured backend port if it differs. The task should point to the folder with the
-updated site files, and the endpoint should return `protocol: 3` or newer. Run
+updated site files, and the endpoint should return `protocol: 4` or newer. Run
 `SETUP-SECURE.bat` as administrator from that folder using the site's existing data directory
 and port to register the task there. Open `api/drawset?op=version` from the same IIS application
 URL you use for RFQs. If the direct check works and the IIS check fails, verify that the IIS
