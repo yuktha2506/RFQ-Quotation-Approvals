@@ -14,12 +14,14 @@ async function checkQuotationInputs() {
   const prices = {
     values: { R_CA: 5, R_PL_T: 50 },
     getValue(key) { return this.values[key]; },
-    async reload() { this.values = { R_CA: 10, R_PL_T: 70, R_VEH: 1.5, R_SCRAPREC: 0.85, R_SCRAP: 28, R_WELD: 20, R_BLAST: 5, R_PAINT: 7 }; },
+    async reload() { this.values = { R_CA: 10, R_PL_T: 70, R_VEH: 1.5, R_SCRAPREC: 0.85, R_SCRAP: 28, R_CUT: 8, R_WELD: 20, R_BLAST: 5, R_PAINT: 7 }; },
   };
   const lines = [
     { id: 'plate', partNo: 'P-1', desc: 'PLATE', type: 'PLATE', thk: 3, l: 250, b: 55, qty: 2, wt: 0.288,
+      plasmaProfile: { outerMm: 1102.6745647751097, holesMm: 70, holeCount: 4 },
       weldLengthMm: 250, operationFindings: [{ process: 'Welding', evidence: 'FILLET 6 MM' }] },
-    { id: 'no-scrap', partNo: 'P-2', desc: 'PLATE', type: 'PLATE', thk: 3, l: 100, b: 30, qty: 1, wt: 0.10362 },
+    { id: 'no-scrap', partNo: 'P-2', desc: 'PLATE', type: 'PLATE', thk: 3, l: 100, b: 30, qty: 1, wt: 0.10362,
+      plasmaProfile: { outerMm: 260, holesMm: 0, holeCount: 0 }, cutLengthMm: 275, operationSources: { cutLengthMm: 'manual' } },
     { id: 'clamp', partNo: 'HC-1', desc: 'HOSE CLAMP', qty: 4, rate: 15, wt: 0.2 },
     { id: 'seal', partNo: 'S-1', desc: 'SEAL', qty: 2, rate: 30, bomWt: 0.4, kind: 'BOP', kindLocked: true },
   ];
@@ -61,6 +63,24 @@ async function checkQuotationInputs() {
   }
   const boughtTotal = rows.find((r) => r.getCell('Q').value === 'TOTAL B');
   assert.match(boughtTotal.getCell('U').formula, /^IF\(COUNT\(U\d+:U\d+\)=2,/);
+  const cut = rows.find((r) => r.getCell('C').value === 'P-1' && /4 round holes?/.test(String(r.getCell('D').value)));
+  const n = cut.number;
+  assert.deepEqual(['F', 'H', 'I'].map((col) => cut.getCell(col).value), [0.07, 3, 2]);
+  const cutPerPiece = cut.getCell('E').value + 0.07;
+  assert.ok(Math.abs(cut.getCell('G').result - cutPerPiece) < 1e-9);
+  assert.ok(Math.abs(cut.getCell('J').result - cutPerPiece * 2) < 1e-9);
+  assert.equal(cut.getCell('K').result, 24);
+  assert.ok(Math.abs(cut.getCell('L').result - cutPerPiece * 2 * 24) < 1e-9);
+  assert.ok(detail.getColumn('G').width >= 14);
+  assert.equal(cut.getCell('G').alignment.shrinkToFit, true);
+  assert.equal(cut.getCell('G').formula, `IF(AND(COUNT(E${n}:F${n})=2,E${n}>0,F${n}>=0),E${n}+F${n},"")`);
+  assert.equal(cut.getCell('J').formula, `IF(AND(COUNT(G${n},I${n})=2,G${n}>0,I${n}>0),G${n}*I${n},"")`);
+  assert.equal(cut.getCell('L').formula, `IF(COUNT(J${n}:K${n})=2,J${n}*K${n},"")`);
+  const manualCut = rows.find((r) => r.getCell('C').value === 'P-2' && /Recorded cut length/.test(String(r.getCell('D').value)));
+  assert.deepEqual(['E', 'F'].map((col) => manualCut.getCell(col).value), [null, null]);
+  assert.equal(manualCut.getCell('G').result, 0.275);
+  assert.equal(RFQ_QUOTE_OUTPUT.plasmaThickness({ desc: 'PLATE 6 THK', type: 'PLATE' }), 6);
+  assert.equal(RFQ_QUOTE_OUTPUT.plasmaThickness({ thk: 12, desc: 'PLATE' }), 12);
   const weld = rows.find((r) => r.getCell('C').value === 'P-1' && /FILLET/.test(String(r.getCell('D').value)));
   for (const col of ['E', 'F', 'G', 'H', 'I', 'J', 'L']) assert.equal(weld.getCell(col).value, null);
   assert.match(weld.getCell('K').formula, /^IF\(COUNT\(G\d+:J\d+\)=4,/);
@@ -69,6 +89,39 @@ async function checkQuotationInputs() {
   assert.equal(blast.getCell('Q').value, 5);
   assert.match(blast.getCell('U').formula, /^IF\(ISNUMBER\(M\d+\)/);
   assert.match(rows.find((r) => /^PART COST/.test(String(r.getCell('B').value))).getCell('U').formula, /^IF\(COUNT\(/);
+
+  const edgeNote = [{ process: 'Cutting', evidence: 'PROFILE CUT EDGES TO BE DRESSED' }];
+  const review = await RFQ_QUOTE_OUTPUT.build({
+    state: { restored: { drgNo: 'GA-2' }, lines: [
+      { id: 'open', partNo: 'OPEN', type: 'PLATE', qty: 2, thk: 5, plasmaProfile: { outerMm: 300, holesMm: 8, holeCount: 1, unresolvedCount: 1 } },
+      { id: 'pdf', partNo: 'PDF-ONLY', type: 'PLATE', qty: 1, operationFindings: edgeNote, plasmaNote: 'No DXF file matched this part number' },
+      { id: 'failed', partNo: 'UNMEASURED', type: 'PLATE', qty: 1, thk: 5, plasmaNote: 'DXF test.dxf: DXF does not contain one verifiable closed flat profile.' },
+      { id: 'tube', partNo: 'BOX', type: 'TUBE', qty: 1, operationFindings: edgeNote },
+    ] },
+    details: { customerName: 'Test', address: 'Test address', number: 'TEST-2', date: '2026-12-08' },
+    customerQty: 1, ca: 5, basePrice: prices,
+  });
+  await workbook.xlsx.load(await review.arrayBuffer());
+  const reviewRows = [];
+  workbook.getWorksheet('03 GA-2').eachRow((r) => reviewRows.push(r));
+  const reviewCut = reviewRows.findIndex((r) => /C\. PLASMA CUTTING/.test(r.getCell('B').text));
+  const [open, pdfOnly, unmeasured, total] = reviewRows.slice(reviewCut + 2);
+  assert.equal(open.getCell('C').text, 'OPEN');
+  assert.equal(open.getCell('E').value, 0.3);
+  assert.equal(open.getCell('F').value, null);
+  assert.equal(open.getCell('L').result, undefined);
+  assert.equal(pdfOnly.getCell('C').text, 'PDF-ONLY');
+  assert.match(pdfOnly.getCell('D').text, /Enter verified OUTER and HOLES/);
+  assert.ok(pdfOnly.height > 30 && pdfOnly.getCell('D').alignment.wrapText);
+  for (const col of ['E', 'F', 'H']) {
+    assert.equal(pdfOnly.getCell(col).value, null);
+    assert.notEqual(pdfOnly.getCell(col).fill?.fgColor?.argb, 'FFFFFF00');
+  }
+  assert.equal(unmeasured.getCell('C').text, 'UNMEASURED');
+  assert.equal(unmeasured.getCell('K').result, 40);
+  assert.equal(unmeasured.getCell('L').result, undefined);
+  assert.equal(total.getCell('K').text, 'TOTAL C');
+  assert.equal(total.getCell('L').result, undefined);
 }
 
 checkQuotationInputs().then(() => console.log('Quotation weight and blank yellow inputs verified.')).catch((error) => {
