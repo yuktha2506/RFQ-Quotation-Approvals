@@ -33,7 +33,7 @@ const { pipeline } = require('stream/promises');
 const { Readable, Transform } = require('stream');
 const { fork } = require('child_process');
 const DRAWSET_LAYOUT = require('./js/drawset-layout');
-const MEASUREMENT_VERSION = 2;
+const MEASUREMENT_VERSION = 6;
 
 module.exports = function drawsets(opts) {
   const { ROOT, DATA_DIR, sendJson, audit } = opts;
@@ -567,7 +567,7 @@ module.exports = function drawsets(opts) {
   function dupCheck(j) {
     const prev = index.sources[j.setHash || j.hash];
     const pj = prev && jobs.get(prev);
-    if (pj && j.source === 'zip' && (!pj.layoutVersion || (pj.counts?.dxf && (Number(pj.measurementVersion) || 0) < MEASUREMENT_VERSION))) return false;
+    if (pj && ((j.source === 'zip' && !pj.layoutVersion) || (Number(pj.measurementVersion) || 0) < MEASUREMENT_VERSION)) return false;
     if (pj && pj.id !== j.id && pj.state === 'done' && !j.force) {
       j.state = 'duplicate'; j.existingId = pj.id; j.finishedAt = nowIso(); saveJob(j, true);
       // the earlier set already holds these files; keep only job.json so the browser can read the answer
@@ -836,5 +836,5 @@ module.exports = function drawsets(opts) {
     return sendJson(res, 404, { error: 'Unknown drawing-set request', code: 'DRAWSET_UNKNOWN_OPERATION' });
   }
   init();
-  return { handle, workers: WORKERS, protocol: 3 };
+  return { handle, workers: WORKERS, protocol: 4, measurementVersion: MEASUREMENT_VERSION };
 };
