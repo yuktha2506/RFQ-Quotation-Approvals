@@ -164,6 +164,18 @@
     var t = Number(line && line.thk); if (Number.isFinite(t) && t > 0) return t;
     var m = text.match(/(\d+(?:\.\d+)?)\s*(?:MM\s*)?THK\b/); return m ? Number(m[1]) : null;
   }
+  // Master-rate key that prices a line's raw material (before the vehicle add-on), or '' when none applies.
+  function rmRateKey(line) {
+    if (!line) return '';
+    var text = (String(line.desc || '') + ' ' + String(line.size || '')).toUpperCase().replace(/[\u00D7\u2715\uFF0A*]/g, 'X');
+    var kindText = String(line.kind || line.type || '').toUpperCase();
+    if (/\b(?:I[\s-]*BEAM|ISMB|ISMC)\b/.test(text) || kindText === 'SECTION') return 'R_IB';
+    if (/\b(?:SHS|RHS|SQR\s*TUBE|SQUARE\s*TUBE|RECT(?:ANGULAR)?\s*TUBE)\b/.test(text) || kindText === 'TUBE') return 'R_SHS';
+    if (String(line.kind || '').toUpperCase() === 'PLATE' || String(line.type || '').toUpperCase() === 'PLATE' || isBomPlateDescription(line)) {
+      var thk = plateThickness(line); return thk == null ? '' : (thk <= 10 ? 'R_PL_T' : 'R_PL_K');
+    }
+    return '';
+  }
   function calculateRmRate(line, rates) {
     if (!line) return null;
     var finite = function (v) { var n = Number(v); return v !== '' && v != null && Number.isFinite(n) ? n : null; };
@@ -317,6 +329,8 @@
     keep.forEach(function (name) { if (!wb.getWorksheet(name)) throw new Error('Output layout sheet missing: ' + name); });
     wb.definedNames.removeAllNames();
     var customerWs = wb.getWorksheet('1 CUSTOMER QUOTE'), mainWs = wb.getWorksheet('2 MAIN'), oldBom = wb.getWorksheet('03 HE17000009647');
+    input.ratesRef = addRatesSheet(wb, input);
+    var sheetRefs = [];
     var state = input.state, lines = state.lines || [], assembly = summarizeAssembly(input);
     var data = segregationData(input, assembly);
     var mainMeta = state.main && state.main.parsed && state.main.parsed.meta || state.restored || {};
@@ -332,17 +346,68 @@
         var drawing = group.drawing;
         var meta = { drgNo: drawing.partNo, title: drawing.title || (group.lines[0] || {}).desc, rev: drawing.rev, material: drawing.material };
         var scoped = Object.assign({}, input, { state: { lines: group.lines, restored: meta } });
-        addSegregationSheet(wb, oldBom, scoped, segregationData(scoped, summarizeAssembly(scoped)), group.sheetName, group.references);
+        sheetRefs.push(addSegregationSheet(wb, oldBom, scoped, segregationData(scoped, summarizeAssembly(scoped)), group.sheetName, group.references));
       });
     } else {
       var root = lines.find(function (line) { return !line.parentId; }) || {};
-      addSegregationSheet(wb, oldBom, input, data, safeSheetName(mainMeta.drgNo || root.partNo || 'BOM'), []);
+      sheetRefs.push(addSegregationSheet(wb, oldBom, input, data, safeSheetName(mainMeta.drgNo || root.partNo || 'BOM'), []));
     }
+    linkSummaryToSheets(mainWs, quoteItems(groups, data), sheetRefs);
     wb.removeWorksheet(oldBom.id);
+    wb.getWorksheet('RATES').orderNo = 1e6; // RATES goes last, after every assembly sheet
     wb.creator = 'Quotation Generation Website'; wb.lastModifiedBy = input.details && input.details.generatedBy || 'Quotation team'; wb.title = 'BOM and bought-out parts'; wb.subject = 'Separated BOM and bought-out parts with quantities';
     wb.views = [{ x:0, y:0, width:23256, height:12456, firstSheet:0, activeTab:0, visibility:'visible' }];
     wb.worksheets.forEach(function (sheet) { if (sheet.properties) sheet.properties.outlineProperties = undefined; });
     return cleanCopy(wb).xlsx.writeBuffer().then(function (buffer) { return new Blob([buffer], { type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }); });
+  }
+  // RATES sheet: the Base Price Master values the working sheets use, so a rate can be corrected in one cell.
+  function addRatesSheet(wb, input) {
+    var rates = input.rates || (window.BASE_PRICE && window.BASE_PRICE.values) || {}, refs = {};
+    var ws = wb.addWorksheet('RATES', { views: [{ state: 'frozen', ySplit: 3 }] });
+    ws.getColumn(1).width = 16; ws.getColumn(2).width = 62; ws.getColumn(3).width = 14;
+    ws.getCell('A1').value = 'RATES AND CONSTANTS USED BY THE WORKING SHEETS'; ws.getCell('A1').font = { bold: true, size: 12 };
+    ws.getCell('A2').value = 'Every calculated cell in the assembly sheets reads these values. Correct a value in column C and the whole workbook recalculates. Values were taken from the Base Price Master when this file was generated.';
+    ws.getCell('A2').font = { italic: true, size: 9, color: { argb: 'FF595959' } };
+    ['PARAMETER', 'USED FOR', 'VALUE'].forEach(function (h, i) { var c = ws.getCell(3, i + 1); c.value = h; c.font = { bold: true }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9D9D9' } }; });
+    var list = [
+      ['R_CA', 'Cutting allowance added to each plate side / tube length (mm)', input.ca != null ? input.ca : rates.R_CA],
+      ['DENS', 'Steel density (g/cc) for RM weight', drawingCore.DENS],
+      ['R_PL_T', 'Plate rate, thickness up to 10 mm (Rs/kg)', rates.R_PL_T],
+      ['R_PL_K', 'Plate rate, thickness above 10 mm (Rs/kg)', rates.R_PL_K],
+      ['R_SHS', 'SHS / RHS tube rate (Rs/kg)', rates.R_SHS],
+      ['R_IB', 'I-beam / ISMB rate (Rs/kg)', rates.R_IB],
+      ['R_VEH', 'Vehicle / freight add-on to every RM rate (Rs/kg)', rates.R_VEH],
+      ['R_SCRAPREC', 'Scrap recovery factor', rates.R_SCRAPREC],
+      ['R_SCRAP', 'Scrap selling rate (Rs/kg)', rates.R_SCRAP],
+      ['R_CUT', 'Plasma cutting rate (Rs per metre per mm thickness)', rates.R_CUT],
+      ['R_WELD', 'Welding rate (Rs per run-metre)', rates.R_WELD],
+      ['R_BLAST', 'Shot blasting rate', rates.R_BLAST],
+      ['R_PAINT', 'Painting rate', rates.R_PAINT]
+    ];
+    var row = 4;
+    list.forEach(function (x) {
+      var v = Number(x[2]); if (x[2] === '' || x[2] == null || !Number.isFinite(v)) return;
+      ws.getCell(row, 1).value = x[0]; ws.getCell(row, 2).value = x[1];
+      var c = ws.getCell(row, 3); c.value = v; c.numFmt = '0.00##'; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDDEBF7' } };
+      refs[x[0]] = "RATES!$C$" + row; row++;
+    });
+    return refs;
+  }
+  // Point 2 MAIN's drawing / RM weight cells at the working-sheet totals, when those totals reproduce the figure already shown.
+  function linkSummaryToSheets(mainWs, items, sheetRefs) {
+    var near = function (a, b) { return Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b)); };
+    items.forEach(function (item, i) {
+      var ref = sheetRefs[i]; if (!ref) return;
+      var quoted = "'" + ref.sheetName.replace(/'/g, "''") + "'!", count = Number(item.assemblyQtyPerSet) > 0 ? Number(item.assemblyQtyPerSet) : 1;
+      [['G', item.drawingWeight, ref.drawingTotal, 'N'], ['H', item.workingWeight, ref.rmTotal, 'P']].forEach(function (x) {
+        if (x[1] == null || x[2] == null) return;
+        var cell = mainWs.getCell(x[0] + (7 + i)), src = quoted + x[3] + ref.totalRow;
+        if (near(x[1], x[2])) setValue(cell, { formula: src, result: x[1] });
+        else if (count !== 1 && near(x[1], x[2] / count)) setValue(cell, { formula: src + '/' + count, result: x[1] });
+        else return;
+        cell.numFmt = '0.00';
+      });
+    });
   }
   function segregationData(input, assembly) {
     var lines = input.state.lines || [], parents = new Set(lines.map(function (line) { return line.parentId; }).filter(Boolean));
@@ -437,7 +502,7 @@
       var row = customerWs.getRow(14 + i);
       var remark = 'RM working weight / assembly: ' + (item.workingWeight == null ? 'unavailable' : item.workingWeight.toFixed(2) + ' kg' + (item.workingWeightComplete ? '' : ' (partial; dimensions missing for ' + item.missingRmWeight.length + ' BOM item(s))'));
       [[1,i + 1],[2,item.drawingNo],[3,item.partName],[4,item.drawingWeight],[5,item.customerQty],[8,remark]].forEach(function (x) { setValue(row.getCell(x[0]), x[1]); });
-      if (item.drawingWeight != null) row.getCell(4).numFmt = '0.00';
+      if (item.drawingWeight != null) { row.getCell(4).numFmt = '0.00'; setValue(row.getCell(4), { formula: "'2 MAIN'!G" + (7 + i), result: item.drawingWeight }); }
     });
     var drawingTotalRow = 17 + customerDelta, workingTotalRow = 18 + customerDelta, lastCustomer = drawingTotalRow - 1, lastMain = 6 + items.length;
     // This template row originally contained a fixture label merged across the weight column.
@@ -445,11 +510,11 @@
     customerWs.mergeCells('A' + workingTotalRow + ':C' + workingTotalRow);
     for (var tc = 1; tc <= 8; tc++) { clearValue(customerWs.getCell(drawingTotalRow,tc)); clearValue(customerWs.getCell(workingTotalRow,tc)); }
     setValue(customerWs.getCell('A' + drawingTotalRow), 'TOTAL ORDER DRAWING WEIGHT (kg)');
-    setValue(customerWs.getCell('D' + drawingTotalRow), multi && assembly.totalOrderWeight != null ?
+    setValue(customerWs.getCell('D' + drawingTotalRow), assembly.totalOrderWeight != null ?
       { formula: 'SUMPRODUCT(D14:D' + lastCustomer + ',E14:E' + lastCustomer + ')', result: assembly.totalOrderWeight } : assembly.totalOrderWeight);
     if (assembly.totalOrderWeight != null) customerWs.getCell('D' + drawingTotalRow).numFmt = '0.00';
     setValue(customerWs.getCell('A' + workingTotalRow), 'TOTAL ORDER RAW MATERIAL WORKING WEIGHT (kg)');
-    setValue(customerWs.getCell('D' + workingTotalRow), multi && assembly.totalWorkingWeight != null ?
+    setValue(customerWs.getCell('D' + workingTotalRow), assembly.totalWorkingWeight != null ?
       { formula: "SUMPRODUCT('2 MAIN'!H7:H" + lastMain + ',E14:E' + lastCustomer + ')', result: assembly.totalWorkingWeight } : assembly.totalWorkingWeight);
     if (assembly.totalWorkingWeight != null) customerWs.getCell('D' + workingTotalRow).numFmt = '0.00';
     [[21,details.priceBasis],[22,details.finish],[23,details.exclusions],[24,details.material],[25,details.payment],[26,details.delivery],[27,details.validTill || details.validityText]].forEach(function (x) { setValue(customerWs.getCell('C' + (x[0] + customerDelta)), x[1]); });
@@ -493,8 +558,13 @@
     addTemplateRow(1, { 2:title }); addTemplateRow(2, { 2:'Fill the yellow cells to complete the costing. Rates in other cells come from the Base Price Master.' });
     addTemplateRow(3, {}); var bomHead = addTemplateRow(4, { 2:'A. BOM | HT-coded parts and plate descriptions' });
     var bomHeader = addTemplateRow(5, Object.fromEntries(Array.from({ length: 22 }, function (_, i) { var cell = oldBom.getCell(5, i + 1); return [i + 1, cell.type === ExcelJS.ValueType.Formula ? null : cell.value]; })));
-    var scrapRows = [], scrapSum = 0, scrapValueRows = [], scrapValueSum = 0, netRows = [], netSum = 0, rmCostRows = [], rmCostSum = 0;
     var rates = input.rates || (window.BASE_PRICE && window.BASE_PRICE.values) || {};
+    var RT = input.ratesRef || {}, DENSITY = drawingCore.DENS;
+    var near = function (a, b) { return a == null || b == null ? a == b : Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b)); };
+    var first = ws.rowCount + 1, rmCostSum = 0, scrapSum = 0, scrapValueSum = 0, netSum = 0;
+    // Every calculated cell below is a live Excel formula (inputs are the plain cells G-M and the RATES sheet), so a
+    // thickness, size, quantity or rate corrected by hand flows through to the totals. The JS value is passed as the
+    // cached result; if a formula could not reproduce the app's own figure the value is written instead.
     bomItems.forEach(function (line, i) {
       var isPdfLine = line.src === 'main' || line.src === 'sub-bom';
       var pdfType = line.pdfType || (isPdfLine ? line.type : '');
@@ -502,65 +572,95 @@
       var wt = pdfDrawingWeight(line), qty = qtyById[line.id], rmValues = rmWeightByLine[line.id] || {}, rmPc = rmValues.perPiece, rmTotal = rmValues.total;
       var rmRate = calculateRmRate(line, input.rates);
       var tube = drawingCore.rectangularTube(line);
-      var blank = !tube && (line.kind === 'PLATE' || line.type === 'PLATE' || isBomPlateDescription(line)) ? plateBlank(line) : line;
-      var bomDataRow = addTemplateRow(6, { 2:i + 1, 3:String(line.partNo || ''), 4:quoteDescription(line, mainMeta), 5:String(pdfType || ''), 6:String(pdfGrade || ''), 7:tube ? tube.thk : blank.thk, 8:tube ? tube.a : blank.l, 9:tube ? tube.b : blank.b, 10:tube ? tube.length : line.tubeLg, 11:assembly.cuttingAllowance, 12:qty, 13:wt, 14:wt == null ? null : wt * qty, 15:rmPc, 16:rmTotal, 17:rmRate });
-      setValue(ws.getCell('K' + bomDataRow), assembly.cuttingAllowance);
-      if (rmRate != null) ws.getCell('Q' + bomDataRow).numFmt = '0.00';
-      // RM COST = RM WT TOTAL x RM RATE, written as a live Excel formula.
-      if (rmTotal != null && rmRate != null) { setValue(ws.getCell('R' + bomDataRow), { formula: 'P' + bomDataRow + '*Q' + bomDataRow, result: rmTotal * rmRate }); ws.getCell('R' + bomDataRow).numFmt = '0.00'; }
-      var drawingTotal = wt == null ? null : wt * qty;
-      if (rmTotal != null && drawingTotal != null) {
-        var scrapDifference = 'P' + bomDataRow + '-N' + bomDataRow;
-        var scrapWt = tube ? rmTotal - drawingTotal : Math.max(rmTotal - drawingTotal, 0);
-        setValue(ws.getCell('S' + bomDataRow), { formula: tube ? scrapDifference : 'MAX(' + scrapDifference + ',0)', result: scrapWt });
-        ws.getCell('S' + bomDataRow).numFmt = '0.00'; scrapRows.push(bomDataRow); scrapSum += scrapWt;
-        // SCRAP VALUE (-) = SCRAP WT x R_SCRAPREC x R_SCRAP (scrap recovery and scrap rate from the Base Price Master).
-        var scrapRec = rateOf('R_SCRAPREC'), scrapRate = rateOf('R_SCRAP');
-        if (scrapRec != null && scrapRate != null) {
-          var scrapValue = scrapWt * scrapRec * scrapRate;
-          setValue(ws.getCell('T' + bomDataRow), { formula: 'S' + bomDataRow + '*' + scrapRec + '*' + scrapRate, result: scrapValue });
-          ws.getCell('T' + bomDataRow).numFmt = '0.00'; scrapValueRows.push(bomDataRow); scrapValueSum += scrapValue;
-          // NET RM COST = RM COST - SCRAP VALUE
-          if (rmTotal != null && rmRate != null) {
-            var netCost = rmTotal * rmRate - scrapValue;
-            setValue(ws.getCell('U' + bomDataRow), { formula: 'R' + bomDataRow + '-T' + bomDataRow, result: netCost });
-            ws.getCell('U' + bomDataRow).numFmt = '0.00'; netRows.push(bomDataRow); netSum += netCost;
-          }
-        }
+      var isPlateRow = !tube && (line.kind === 'PLATE' || line.type === 'PLATE' || isBomPlateDescription(line));
+      var blank = isPlateRow ? plateBlank(line) : line;
+      var G = tube ? tube.thk : blank.thk, H = tube ? tube.a : blank.l, I = tube ? tube.b : blank.b, J = tube ? tube.length : line.tubeLg;
+      var r = addTemplateRow(6, { 2:i + 1, 3:String(line.partNo || ''), 4:quoteDescription(line, mainMeta), 5:String(pdfType || ''), 6:String(pdfGrade || ''), 7:G, 8:H, 9:I, 10:J, 11:assembly.cuttingAllowance, 12:qty, 13:wt });
+      var f = function (col, formula, result) { var cell = ws.getCell(col + r); setValue(cell, { formula: formula, result: result == null ? undefined : result }); cell.numFmt = '0.00'; };
+      // K  cutting allowance, linked to RATES
+      if (RT.R_CA) setValue(ws.getCell('K' + r), { formula: RT.R_CA, result: assembly.cuttingAllowance });
+      // N  drawing weight total = M x L
+      f('N', 'IF(ISNUMBER(M' + r + '),M' + r + '*L' + r + ',"")', wt == null ? null : wt * qty);
+      // O  RM weight per piece. Plate: (L+CA) x (B+CA) x THK x density.  SHS/RHS tube: (2a+2b-4t) x (length+CA) x t x density.
+      var num = function (v) { var n = Number(v); return v !== '' && v != null && Number.isFinite(n) ? n : null; };
+      var g = num(G), h = num(H), b = num(I), j = num(J), ca = Number(assembly.cuttingAllowance);
+      var dens = RT.DENS || DENSITY;
+      var rmFormula = null, rmCheck = null;
+      if (tube) {
+        rmFormula = 'IF(COUNT(G' + r + ':J' + r + ')=4,(2*H' + r + '+2*I' + r + '-4*G' + r + ')*(J' + r + '+K' + r + ')*G' + r + '*' + dens + '/1000000,"")';
+        rmCheck = g != null && h != null && b != null && j != null ? (2 * h + 2 * b - 4 * g) * (j + ca) * g * DENSITY / 1e6 : null;
+      } else if (isPlateRow) {
+        rmFormula = 'IF(COUNT(G' + r + ':I' + r + ')=3,(H' + r + '+K' + r + ')*(I' + r + '+K' + r + ')*G' + r + '*' + dens + '/1000000,"")';
+        rmCheck = g != null && h != null && b != null ? (h + ca) * (b + ca) * g * DENSITY / 1e6 : null;
       }
-      if (rmTotal != null && rmRate != null) { rmCostRows.push(bomDataRow); rmCostSum += rmTotal * rmRate; }
+      var plainRm = function () { var cell = ws.getCell('O' + r); setValue(cell, rmPc); if (rmPc != null) cell.numFmt = '0.00'; };
+      if (rmFormula && near(rmCheck, rmPc == null ? null : rmPc)) f('O', rmFormula, rmPc);
+      else plainRm();
+      // P  RM weight total = O x L
+      var oIsFormula = !!(rmFormula && near(rmCheck, rmPc == null ? null : rmPc));
+      if (oIsFormula || rmPc == null) f('P', 'IF(ISNUMBER(O' + r + '),O' + r + '*L' + r + ',"")', rmTotal);
+      else { setValue(ws.getCell('P' + r), rmTotal); ws.getCell('P' + r).numFmt = '0.00'; }
+      // Q  RM rate (Rs/kg) = plate/tube/section master rate + vehicle, linked to RATES. Manual / master-override rates stay as values.
+      var rateFormula = null, key = rmRateKey(line), manual = (line.rateSrc === 'user' || line.rateSrc === 'excel');
+      if (!manual && key && RT[key] && RT.R_VEH) {
+        var basic = (key === 'R_PL_T' || key === 'R_PL_K') && RT.R_PL_T && RT.R_PL_K ? 'IF(G' + r + '<=10,' + RT.R_PL_T + ',' + RT.R_PL_K + ')' : RT[key];
+        var want = Number(rates[key === 'R_PL_T' || key === 'R_PL_K' ? (g != null && g <= 10 ? 'R_PL_T' : 'R_PL_K') : key]) + Number(rates.R_VEH);
+        if (rmRate != null && Number.isFinite(want) && near(want, rmRate) && (basic.indexOf('G') < 0 || g != null)) rateFormula = basic + '+' + RT.R_VEH;
+      }
+      if (rateFormula) f('Q', rateFormula, rmRate);
+      else if (rmRate != null) { setValue(ws.getCell('Q' + r), rmRate); ws.getCell('Q' + r).numFmt = '0.00'; }
+      // R RM cost = P x Q;  S scrap weight = P - N;  T scrap value = S x recovery x scrap rate;  U net RM cost = R - T
+      var drawingTotal = wt == null ? null : wt * qty;
+      var cost = rmTotal != null && rmRate != null ? rmTotal * rmRate : null;
+      var scrapWt = rmTotal != null && drawingTotal != null ? (tube ? rmTotal - drawingTotal : Math.max(rmTotal - drawingTotal, 0)) : null;
+      var scrapRec = rateOf('R_SCRAPREC'), scrapRate = rateOf('R_SCRAP');
+      var scrapValue = scrapWt != null && scrapRec != null && scrapRate != null ? scrapWt * scrapRec * scrapRate : null;
+      var net = cost != null && scrapValue != null ? cost - scrapValue : null;
+      f('R', 'IF(COUNT(P' + r + ',Q' + r + ')=2,P' + r + '*Q' + r + ',"")', cost);
+      f('S', tube ? 'IF(COUNT(N' + r + ',P' + r + ')=2,P' + r + '-N' + r + ',"")' : 'IF(COUNT(N' + r + ',P' + r + ')=2,MAX(P' + r + '-N' + r + ',0),"")', scrapWt);
+      if (scrapRec != null && scrapRate != null) {
+        f('T', 'IF(ISNUMBER(S' + r + '),S' + r + '*' + (RT.R_SCRAPREC || scrapRec) + '*' + (RT.R_SCRAP || scrapRate) + ',"")', scrapValue);
+        f('U', 'IF(COUNT(R' + r + ',T' + r + ')=2,R' + r + '-T' + r + ',"")', net);
+      }
+      if (cost != null) rmCostSum += cost; if (scrapWt != null) scrapSum += scrapWt; if (scrapValue != null) scrapValueSum += scrapValue; if (net != null) netSum += net;
     });
+    var last = ws.rowCount, bomCount = bomItems.length;
     var bomWeightSum = 0, hasBomWeight = false;
     bomItems.forEach(function (line) { var wt = pdfDrawingWeight(line); if (wt != null) { bomWeightSum += wt * (qtyById[line.id] || 1); hasBomWeight = true; } });
-    // One combined TOTAL row: each total sits directly under its own column (N = drawing wt, P = RM wt, S = scrap wt, R/T/U = costs).
-    var rmWeightTotalRow = addTemplateRow(71, { 4:'TOTAL' + (allBomRmWeightsCalculated ? '' : ' (PARTIAL)'), 14:hasBomWeight ? bomWeightSum : null, 16:hasBomRmWeight ? bomRmWeightSum : null });
-    if (hasBomWeight) ws.getRow(rmWeightTotalRow).getCell(14).numFmt = '0.00';
-    if (hasBomRmWeight) ws.getRow(rmWeightTotalRow).getCell(16).numFmt = '0.00';
-    // Total scrap weight = sum of the per-part SCRAP WT cells, shown on the combined TOTAL row.
-    if (scrapRows.length) {
-      setValue(ws.getCell('S' + rmWeightTotalRow), { formula: 'SUM(' + scrapRows.map(function (r) { return 'S' + r; }).join(',') + ')', result: scrapSum });
-      ws.getCell('S' + rmWeightTotalRow).numFmt = '0.00';
+    // One combined TOTAL row: each total sits directly under its own column and is a SUM of the rows above it.
+    var rmWeightTotalRow = addTemplateRow(71, { 4:'TOTAL' + (allBomRmWeightsCalculated ? '' : ' (PARTIAL)') });
+    if (bomCount) {
+      var sumCol = function (col, result) { var cell = ws.getCell(col + rmWeightTotalRow); setValue(cell, { formula: 'SUM(' + col + first + ':' + col + last + ')', result: result }); cell.numFmt = '0.00'; };
+      sumCol('N', hasBomWeight ? bomWeightSum : 0); sumCol('P', hasBomRmWeight ? bomRmWeightSum : 0); sumCol('R', rmCostSum); sumCol('S', scrapSum); sumCol('T', scrapValueSum);
+      // Net RM cost feeds PART COST, so it shows only once every BOM row has a net value.
+      setValue(ws.getCell('U' + rmWeightTotalRow), { formula: 'IF(COUNT(U' + first + ':U' + last + ')=' + bomCount + ',SUM(U' + first + ':U' + last + '),"")', result: undefined }); ws.getCell('U' + rmWeightTotalRow).numFmt = '0.00';
+      setValue(ws.getCell('D' + rmWeightTotalRow), { formula: 'IF(COUNT(P' + first + ':P' + last + ')=' + bomCount + ',"TOTAL","TOTAL (PARTIAL)")', result: 'TOTAL' + (allBomRmWeightsCalculated ? '' : ' (PARTIAL)') });
     }
-    // Column totals on the combined TOTAL row, as in the reference working sheet: RM COST, SCRAP VALUE and NET RM COST.
-    [[18, rmCostRows, rmCostSum], [20, scrapValueRows, scrapValueSum], [21, netRows, netSum]].forEach(function (t) {
-      if (!t[1].length) return;
-      var col = String.fromCharCode(64 + t[0]), cell = ws.getCell(col + rmWeightTotalRow);
-      setValue(cell, { formula: 'SUM(' + t[1].map(function (r) { return col + r; }).join(',') + ')', result: t[2] }); cell.numFmt = '0.00';
-    });
+    var netRows = { length: bomItems.filter(function (l) { var rv = rmWeightByLine[l.id] || {}, w = pdfDrawingWeight(l); return rv.total != null && w != null && calculateRmRate(l, input.rates) != null; }).length };
     addTemplateRow(3, {}); var bopHead = addTemplateRow(75, { 2:'B. BOUGHT-OUT PARTS | All other coded items' });
     addTemplateRow(76, Object.fromEntries(Array.from({ length: 22 }, function (_, i) { var cell = oldBom.getCell(76, i + 1); return [i + 1, cell.type === ExcelJS.ValueType.Formula ? null : cell.value]; })));
     var bopStart = ws.rowCount + 1;
-    var boughtRows = [];
+    var boughtRows = [], boughtSum = 0, boughtComplete = true;
     boughtItems.forEach(function (line, i) {
-      var r = addTemplateRow(77, { 2:i + 1, 3:String(line.partNo || ''), 4:quoteDescription(line, mainMeta), 12:qtyById[line.id] });
-      setValue(ws.getCell('U' + r), { formula: 'IF(ISNUMBER(Q' + r + '),L' + r + '*Q' + r + ',"")' });
+      var qty = qtyById[line.id], rate = null;
+      if ((line.rateSrc === 'user' || line.rateSrc === 'excel') && line.rate != null && line.rate !== '') rate = Number(line.rate);
+      else if (typeof RFQ_MASTERS !== 'undefined') {
+        var match = RFQ_MASTERS.recommendRate('', Object.assign({}, line, { kind: 'BOP' }));
+        if (match.ref && !match.weak) rate = match.rate;
+      }
+      var known = Number.isFinite(rate) && rate >= 0;
+      var r = addTemplateRow(77, { 2:i + 1, 3:String(line.partNo || ''), 4:quoteDescription(line, mainMeta), 12:qty, 17:known ? rate : null });
+      if (known) ws.getCell('Q' + r).fill = { type: 'pattern', pattern: 'none' };
+      setValue(ws.getCell('U' + r), { formula: 'IF(ISNUMBER(Q' + r + '),L' + r + '*Q' + r + ',"")', result: known ? qty * rate : undefined });
       ws.getCell('Q' + r).numFmt = ws.getCell('U' + r).numFmt = '0.00';
       boughtRows.push(r);
+      if (known) boughtSum += qty * rate;
+      else boughtComplete = false;
     });
     var boughtTotalRow = null;
     if (boughtItems.length) {
       boughtTotalRow = addTemplateRow(71, { 17:'TOTAL B' });
-      fx('U' + boughtTotalRow, totalWhenComplete(boughtRows, 'U'));
+      fx('U' + boughtTotalRow, totalWhenComplete(boughtRows, 'U'), boughtComplete ? boughtSum : undefined);
     }
 
     // ---- C-F: process sections, laid out as in the sample working sheet ----
@@ -634,7 +734,7 @@
         var fallback = !profile && perPc != null ? perPc : '""';
         fx('G' + r, 'IF(AND(COUNT(E' + r + ':F' + r + ')=2,E' + r + '>0,F' + r + '>=0),E' + r + '+F' + r + ',' + fallback + ')', perPc == null ? undefined : perPc);
         fx('J' + r, 'IF(AND(COUNT(G' + r + ',I' + r + ')=2,G' + r + '>0,I' + r + '>0),G' + r + '*I' + r + ',"")', length);
-        if (rCut != null) fx('K' + r, 'IF(AND(ISNUMBER(H' + r + '),H' + r + '>0),H' + r + '*' + rCut + ',"")', rate);
+        if (rCut != null) fx('K' + r, 'IF(AND(ISNUMBER(H' + r + '),H' + r + '>0),H' + r + '*' + (RT.R_CUT || rCut) + ',"")', rate);
         fx('L' + r, 'IF(COUNT(J' + r + ':K' + r + ')=2,J' + r + '*K' + r + ',"")', cost);
         ['E', 'F', 'G', 'J', 'K', 'L'].forEach(function (col) {
           var cell = ws.getCell(col + r);
@@ -662,7 +762,7 @@
       if (!weldRows.length) weldRows.push(addTemplateRow(165, {}));
       weldRows.forEach(function (r) {
         fx('K' + r, 'IF(COUNT(G' + r + ':J' + r + ')=4,PRODUCT(G' + r + ':J' + r + ')/1000,"")');
-        if (rWeld != null) fx('U' + r, 'IF(ISNUMBER(K' + r + '),K' + r + '*' + rWeld + ',"")');
+        if (rWeld != null) fx('U' + r, 'IF(ISNUMBER(K' + r + '),K' + r + '*' + (RT.R_WELD || rWeld) + ',"")');
       });
       weldTotalRow = addTemplateRow(71, { 4:'TOTAL D - ACTUAL WELDING', 17:'TOTAL D' });
       ['K', 'U'].forEach(function (col) {
@@ -687,6 +787,7 @@
     sectionHead(249, 250, 'F. SHOT BLAST + PAINT  |  enter quantity for each operation (0 if unused)');
     var rb = addTemplateRow(251, { 2:1, 3:'Shot blasting (kg)', 17:rateOf('R_BLAST') });
     var rp = addTemplateRow(251, { 2:2, 3:'Painting (area / weight)', 17:rateOf('R_PAINT') });
+    [[rb, 'R_BLAST'], [rp, 'R_PAINT']].forEach(function (x) { if (RT[x[1]] && rateOf(x[1]) != null) setValue(ws.getCell('Q' + x[0]), { formula: RT[x[1]], result: rateOf(x[1]) }); });
     [rb, rp].forEach(function (r) {
       ws.mergeCells('C' + r + ':L' + r);
       fx('U' + r, 'IF(ISNUMBER(M' + r + '),IF(M' + r + '=0,0,IF(ISNUMBER(Q' + r + '),M' + r + '*Q' + r + ',"")),"")');
@@ -703,16 +804,17 @@
     var costLabel = references.length ? 'COST OF COMPONENTS ON THIS SHEET (see sub-assembly worksheets below)' : 'PART COST = A + B + C + D + E + F (before mark-ups and transport)';
     var partRow = addTemplateRow(255, { 2:costLabel + (partComplete ? '' : '  |  Pending fabrication pricing') });
     ws.mergeCells('B' + partRow + ':T' + partRow);
-    if (partComplete) {
-      var partRefs = partParts.join(',');
-      fx('U' + partRow, 'IF(COUNT(' + partRefs + ')=' + partParts.length + ',SUM(' + partRefs + '),"")');
-    }
+    // Live: the total and the "pending" note both follow the section totals, so they update as yellow cells are filled.
+    var partRefs = partParts.join(',');
+    fx('U' + partRow, 'IF(COUNT(' + partRefs + ')=' + partParts.length + ',SUM(' + partRefs + '),"")');
+    setValue(ws.getCell('B' + partRow), { formula: '"' + costLabel.replace(/"/g, '""') + '"&IF(ISNUMBER(U' + partRow + '),"","  |  Pending fabrication pricing")', result: costLabel + (partComplete ? '' : '  |  Pending fabrication pricing') });
     ws.mergeCells('B1:V1'); ws.mergeCells('B2:V2'); ws.mergeCells('B4:V4'); ws.mergeCells('B' + bopHead + ':V' + bopHead);
     for (var br = bopStart; br < bopStart + boughtItems.length; br++) ws.mergeCells('D' + br + ':K' + br);
     references.forEach(function (ref) {
       var r = addTemplateRow(3, { 2:'Sub-assembly ' + ref.group.drawing.partNo + ' · quantity per parent ' + ref.line.qty + ' · see worksheet ' + ref.group.sheetName });
       ws.mergeCells('B' + r + ':V' + r);
     });
+    return { sheetName: sheetName, totalRow: rmWeightTotalRow, drawingTotal: hasBomWeight ? bomWeightSum : null, rmTotal: hasBomRmWeight ? bomRmWeightSum : null };
   }
   async function build(input) {
     input = Object.assign({}, input || {});
