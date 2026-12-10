@@ -632,8 +632,8 @@
         var rate = thk && rCut != null ? thk * rCut : undefined;
         var cost = length != null && rate != null ? length * rate : undefined;
         var fallback = !profile && perPc != null ? perPc : '""';
-        fx('G' + r, 'IF(COUNT(E' + r + ':F' + r + ')=2,E' + r + '+F' + r + ',' + fallback + ')', perPc == null ? undefined : perPc);
-        fx('J' + r, 'IF(COUNT(G' + r + ',I' + r + ')=2,G' + r + '*I' + r + ',"")', length);
+        fx('G' + r, 'IF(AND(COUNT(E' + r + ':F' + r + ')=2,E' + r + '>0,F' + r + '>=0),E' + r + '+F' + r + ',' + fallback + ')', perPc == null ? undefined : perPc);
+        fx('J' + r, 'IF(AND(COUNT(G' + r + ',I' + r + ')=2,G' + r + '>0,I' + r + '>0),G' + r + '*I' + r + ',"")', length);
         if (rCut != null) fx('K' + r, 'IF(AND(ISNUMBER(H' + r + '),H' + r + '>0),H' + r + '*' + rCut + ',"")', rate);
         fx('L' + r, 'IF(COUNT(J' + r + ':K' + r + ')=2,J' + r + '*K' + r + ',"")', cost);
         ['E', 'F', 'G', 'J', 'K', 'L'].forEach(function (col) {
