@@ -403,6 +403,35 @@
       cutProfile: { outerMm: traced.length * scale, holesMm: holes * scale, holeCount: holeCount, otherCount: otherCount, unresolvedCount: unresolvedCount }
     };
   }
+  function splitAxisEdges(geometry, axisEdges, tolerance) {
+    // Creo can export a bend/fold guide in green (ACI 3) alongside white
+    // contour edges. For these mixed exports, split white segments where
+    // another contour endpoint lands on them and discard dead ends later.
+    if (!axisEdges.some(function (edge) { return edge.bendGuide; })) return [];
+    var candidates = axisEdges.filter(function (edge) { return !edge.bendGuide; });
+    var endpoints = geometry.concat(candidates).flatMap(function (edge) { return [edge.start, edge.end]; });
+    return candidates.flatMap(function (edge) {
+      if (edge.arc) return [edge];
+      var dx = edge.end[0] - edge.start[0], dy = edge.end[1] - edge.start[1];
+      var length = Math.hypot(dx, dy), steps = [0, length];
+      if (!(length > tolerance * 2)) return [edge];
+      var ux = dx / length, uy = dy / length;
+      endpoints.forEach(function (point) {
+        var x = point[0] - edge.start[0], y = point[1] - edge.start[1];
+        var along = x * ux + y * uy;
+        if (along > tolerance && along < length - tolerance && Math.abs(x * uy - y * ux) <= tolerance) steps.push(along);
+      });
+      steps.sort(function (a, b) { return a - b; });
+      var segments = [], start = edge.start, previous = 0;
+      steps.slice(1).forEach(function (along) {
+        if (along - previous <= tolerance && along !== length) return;
+        var end = along === length ? edge.end : [edge.start[0] + along * ux, edge.start[1] + along * uy];
+        segments.push({ start: start, end: end });
+        start = end; previous = along;
+      });
+      return segments;
+    });
+  }
   // Closed-contour search with growing gap tolerance: exported flat patterns often leave gaps of a few tenths of a mm.
   function profileSizeTolerant(geometry, axisCircles, scale, axisEdges) {
     var gaps = [0.001, 0.01, 0.05, 0.3, 1];
@@ -416,6 +445,11 @@
       }
       if (found && (!best || found.cutProfile.unresolvedCount < best.cutProfile.unresolvedCount)) best = found;
       if (best && !best.cutProfile.unresolvedCount) return best;
+    }
+    var split = splitAxisEdges(geometry, axisEdges, 0.001 / scale);
+    if (split.length) {
+      var joined = profileSize(geometry, axisCircles, scale, 0.01, split);
+      if (joined && !joined.cutProfile.unresolvedCount) return joined;
     }
     return best;
   }
@@ -538,7 +572,7 @@
             pts.forEach(function (pt) { var m = tp(tf, pt[0], pt[1]); pt[0] = m[0]; pt[1] = m[1]; });
             add(layer, polyEdges(pts, !!(flags & 1)), planar);
           }
-          if (r.type === 'LINE') add(layer, [{ start: tp(tf, Number(first(r, 10, NaN)), Number(first(r, 20, NaN))), end: tp(tf, Number(first(r, 11, NaN)), Number(first(r, 21, NaN))) }], planar);
+          if (r.type === 'LINE') add(layer, [{ start: tp(tf, Number(first(r, 10, NaN)), Number(first(r, 20, NaN))), end: tp(tf, Number(first(r, 11, NaN)), Number(first(r, 21, NaN))), bendGuide: first(r, 62) === '3' }], planar);
           if (r.type === 'ARC' || r.type === 'CIRCLE') {
             var circle = r.type === 'CIRCLE', radius = Number(first(r, 40, NaN)) * scaleOf;
             var angle = circle ? 0 : Number(first(r, 50, NaN)) * Math.PI / 180 + turn;
@@ -627,13 +661,17 @@
   }
   function mergePlateDimensions(line, blank, name) {
     if (!blank) return [];
-    // The PDF / BOM values come first. The DXF only supplies what they do not contain.
     var sources = Object.assign({}, line.dimensionSources), applied = [], notes = [];
+    var verifiedBlank = blank.cutProfile && !blank.cutProfile.unresolvedCount && blank.sizeSource && !/units not stated/i.test(blank.sizeSource);
     function use(field, value, source) {
       if (!(Number.isFinite(value) && value > 0) || sources[field] === 'manual' || sources[field] === 'Excel BOM') return;
       if (+line[field] > 0) {
-        if (Math.abs(+line[field] - value) > Math.max(1, value * 0.02)) notes.push('DXF ' + ({ l: 'length', b: 'width', thk: 'thickness' }[field]) + ' ' + value + ' mm differs from the recorded ' + line[field] + ' mm.');
-        return;
+        var differs = Math.abs(+line[field] - value) > Math.max(1, value * 0.02);
+        var pdfDimension = /^PDF\s/i.test(sources[field] || '');
+        if (field === 'thk' || !verifiedBlank || !pdfDimension) {
+          if (differs) notes.push('DXF ' + ({ l: 'length', b: 'width', thk: 'thickness' }[field]) + ' ' + value + ' mm differs from the recorded ' + line[field] + ' mm.');
+          return;
+        }
       }
       line[field] = value; sources[field] = source + (name ? ' \u00b7 ' + name : ''); applied.push(field);
     }
