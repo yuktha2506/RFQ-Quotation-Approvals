@@ -630,7 +630,7 @@
     var kind = M.classify(line), blank = dxf.dimensions, fields = [];
     if (line.plasmaProfile && line.plasmaProfile.sourceType !== 'PDF') delete line.plasmaProfile;
     delete line.plasmaNote;
-    // The PDF / BOM values stay; the DXF fills the plate size and the plasma profile that the PDF does not contain.
+    // Use the verified developed blank for plate size and plasma measurements.
     if (!assembly && blank && kind !== 'BOP' && kind !== 'ASSY' && kind !== 'TUBE' && (kind === 'PLATE' || line.thk || blank.thk || blank.cutProfile || blank.sizeSource)) {
       fields = DRAWING_EXTRACT.mergePlateDimensions(line, blank, dxf.name);
       if (blank.cutProfile && (!line.plasmaProfile || !blank.cutProfile.unresolvedCount)) {
@@ -660,7 +660,7 @@
   }
   var DRAWSET = (function () {
     var active = null, lastResults = null, listTimer = null, zipUpload = null, retryUpload = null;
-    var ZIP_PROTOCOL = 4, MEASUREMENT_VERSION = 6;
+    var ZIP_PROTOCOL = 4, MEASUREMENT_VERSION = 7;
     var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
     var mb = function (v) { return (v / 1048576).toFixed(v > 104857600 ? 0 : 1); };
     function requestError(status, body, op, fallback) {
@@ -1202,7 +1202,7 @@
     line.lpp = window.RFQ_LPP ? RFQ_LPP.match(line) : null;
     if (line.rateSrc !== 'user' && line.rateSrc !== 'excel') {
       var hasKids = kids.length > 0;
-      if (line.lpp && useLpp() && !(line.kind === 'ASSY' && hasKids)) {
+      if (line.lpp && useLpp() && !(rr.ref && rr.ref.source === 'Manual master override' && !rr.weak) && !(line.kind === 'ASSY' && hasKids)) {
         var veh = RM_KINDS.indexOf(line.kind) >= 0 ? vehicleRate() : 0;
         line.rate = Math.round((line.lpp.price + veh) * 100) / 100; line.rateSrc = 'suggested';
         line.rateWhy = 'last purchase Rs ' + fmt(line.lpp.price) + (veh ? ' + vehicle ' + fmt(veh) : '') + ' (' + line.lpp.how + ')' + (line.lpp.old ? ' · older than 6 months, check' : '') + (rr.rate != null ? ' · master Rs ' + fmt(rr.rate) : '');
@@ -1213,7 +1213,7 @@
     }
   }
   function useLpp() { try { return localStorage.getItem('rfq.useLpp') !== '0'; } catch (e) { return true; } }
-  function vehicleRate() { var v = {}; (M.data().rm || []).forEach(function (r) { var n = num(r.vehicle); if (n != null) v[n] = (v[n] || 0) + 1; }); var k = Object.keys(v).sort(function (a, b) { return v[b] - v[a]; })[0]; return k != null ? +k : 1.5; }
+  function vehicleRate() { var rate = baseVal('R_VEH'); return Number.isFinite(rate) ? rate : 1.5; }
   function suggestAll() {
     var byParent = indexChildren(S.lines);
     for (var i = S.lines.length - 1; i >= 0; i--) suggest(S.lines[i], byParent.get(S.lines[i].id) || []);
@@ -1492,6 +1492,33 @@
       return '<tr>' + cols.map(function (c) { var v = r[c[0]] == null ? '' : r[c[0]]; if (Array.isArray(c[3])) return '<td><select class="in" data-mt="' + table + '" data-rid="' + r.id + '" data-k="' + c[0] + '">' + c[3].map(function (o) { return '<option' + (o === v ? ' selected' : '') + '>' + o + '</option>'; }).join('') + '</select></td>'; return '<td><input class="in' + (c[3] === 'n' ? ' num' : '') + '" style="min-width:' + c[2] * 9 + 'px" data-mt="' + table + '" data-rid="' + r.id + '" data-k="' + c[0] + '" value="' + esc(v) + '"' + (c[0] === 'defaultGrade' || c[0] === 'grade' ? ' list="rfqGrades"' : '') + '>' + (c[0] === 'name' && r.source ? '' : '') + '</td>'; }).join('') + '<td><button class="x" data-mdel="' + table + '" data-rid="' + r.id + '" aria-label="Delete">×</button>' + (r.updatedBy ? '<small>' + esc(String(r.updatedBy).replace(/^.*\\/, '')) + '</small>' : '') + '</td></tr>';
     }).join('') + '</tbody></table>' : '<div class="empty">No records yet.</div>';
   }
+  function commitMasterField(el) {
+    var table = el.dataset.mt, field = el.dataset.k, rec = M.data()[table].find(function (x) { return x.id === el.dataset.rid; });
+    if (!rec) return;
+    var value = el.value.trim(), rateField = field === 'rate' || field === 'vehicle';
+    var replacement = ['rate', 'vehicle', 'thkMin', 'thkMax'].includes(field) ? (value === '' ? null : num(value)) : (field === 'name' ? value.toUpperCase() : value);
+    if (rec[field] === replacement && (!rateField || rec.source !== 'Base price template' || el.value === el.defaultValue)) return;
+    rec[field] = replacement;
+    if (rateField) {
+      rec.date = M.today();
+      if (rec.source === 'Base price template') {
+        var otherField = field === 'rate' ? 'vehicle' : 'rate';
+        var live = BASE_PRICE.getValue(otherField === 'rate' ? rec.code : 'R_VEH');
+        if ((table === 'rm' || otherField === 'rate') && Number.isFinite(live)) rec[otherField] = live;
+      }
+      rec.source = 'Manual master override';
+    }
+    M.save();
+    return table;
+  }
+  function editingMasters() {
+    var el = document.activeElement;
+    return el && /INPUT|SELECT|TEXTAREA/.test(el.tagName) && el.closest('#mastersPanel');
+  }
+  window.addEventListener('pagehide', function () {
+    var el = document.activeElement;
+    if (el && el.matches('input[data-mt="rm"], input[data-mt="bop"]') && el.value !== el.defaultValue) commitMasterField(el);
+  });
   function renderMasters() {
     var d = M.data();
     $('#mCounts').innerHTML = [['Customers', d.customers.length], ['Raw materials', d.rm.length], ['BOP items', d.bop.length], ['Material usage records', d.usage.length], ['Price history records', d.prices.length], ['RFQs saved', d.rfqs.length]].map(function (x) { return '<div class="tile"><div class="k">' + x[0] + '</div><div class="v">' + x[1] + '</div></div>'; }).join('');
@@ -1501,38 +1528,70 @@
     $('#mUsage').innerHTML = a.length ? '<table><thead><tr><th>Customer</th><th>Part type</th><th>Material grade</th><th class="n">Times used</th><th>Last used</th></tr></thead><tbody>' + a.map(function (x) { return '<tr><td>' + esc(x.customer) + '</td><td>' + esc(x.kind) + '</td><td>' + esc(x.grade) + '</td><td class="n">' + x.n + '</td><td>' + esc(x.last) + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="empty">History builds up when you press “Save to customer history” on the RFQ screen.</div>';
     $$('#mastersPanel [data-mt]').forEach(function (el) {
       el.onchange = async function () {
-        var table = el.dataset.mt, field = el.dataset.k, rec = M.data()[table].find(function (x) { return x.id === el.dataset.rid; });
-        if (!rec) return;
-        var value = el.value.trim();
-        rec[field] = ['rate', 'vehicle', 'thkMin', 'thkMax'].includes(field) ? (value === '' ? null : num(value)) : (field === 'name' ? value.toUpperCase() : value);
-        if (field === 'rate' || field === 'vehicle') {
-          rec.date = M.today();
-          if (rec.source === 'Base price template') {
-            var otherField = field === 'rate' ? 'vehicle' : 'rate';
-            var live = BASE_PRICE.getValue(otherField === 'rate' ? rec.code : 'R_VEH');
-            if ((table === 'rm' || otherField === 'rate') && Number.isFinite(live)) rec[otherField] = live;
-            rec.source = 'Manual master override';
-          }
-        }
-        M.save();
+        var table = commitMasterField(el);
+        if (!table) return;
         if ((table === 'rm' || table === 'bop') && M.status().shared) {
           if (!await M.flush()) {
-            toast('Could not save the pricing master change to the server. Check the connection and try again.');
+            toast('Pricing master change is pending. Sync will retry when the server is available.');
             return;
           }
           toast('Pricing master saved.');
         }
-        fillCustomerList(); renderMasters(); refreshRfq();
+        fillCustomerList(); if (!editingMasters()) renderMasters(); refreshRfq();
       };
     });
     $$('#mastersPanel [data-mdel]').forEach(function (b) { b.onclick = function () { var list = M.data()[b.dataset.mdel], idx = list.findIndex(function (x) { return x.id === b.dataset.rid; }), r = list[idx]; if (!r || !confirm('Delete ' + (r.name || r.code || r.desc || 'this record') + '?')) return; list.splice(idx, 1); M.save(); fillCustomerList(); renderMasters(); refreshRfq(); }; });
     renderBasePrice();
   }
   function basePriceCanEdit() { var u = M.me(); return !!u && u.canEditBasePrice; }
-  var bpDraft = {}, bpSaving = false;
+  var bpDraft = {}, bpSaving = false, bpDraftKey = '';
+  function readBasePriceDraft() {
+    var user = M.me();
+    var key = user && user.username ? 'rfq.base-price.draft:' + location.pathname + ':' + user.username : '';
+    if (key === bpDraftKey) return;
+    bpDraftKey = key;
+    var saved;
+    try { if (key) saved = JSON.parse(sessionStorage.getItem(key)); } catch (e) { /* Storage is optional. */ }
+    bpDraft = (saved && saved.values) || {};
+    $('#basePriceReason').value = (saved && saved.reason) || '';
+  }
+  function rememberBasePriceDraft() {
+    if (!bpDraftKey) return;
+    try {
+      var reason = $('#basePriceReason').value;
+      if (Object.keys(bpDraft).length || reason) sessionStorage.setItem(bpDraftKey, JSON.stringify({ values: bpDraft, reason: reason }));
+      else sessionStorage.removeItem(bpDraftKey);
+    } catch (e) { /* The in-memory draft remains available. */ }
+  }
   function bpDisplay(r) { return r.unit === '%' ? (Number(r.rate) * 100).toLocaleString('en-IN', { maximumFractionDigits: 6 }) + '%' : Number(r.rate).toLocaleString('en-IN', { maximumFractionDigits: 8 }); }
+  var bpHistoryKey = '';
+  // Change history of one Base Price parameter. The panel sits below the long parameter table, so it is scrolled into
+  // view when opened, shows a loading / error state of its own (a toast alone is easy to miss) and can be closed.
+  async function showBasePriceHistory(key, scroll) {
+    var box = $('#basePriceHistory'); if (!box) return;
+    bpHistoryKey = key;
+    var row = (window.BASE_PRICE && BASE_PRICE.rows || []).find(function (r) { return r.parameterName === key; }) || {};
+    var fmtVal = function (v) { var n = Number(v); if (!Number.isFinite(n)) return esc(v == null ? '' : v); return esc(row.unit === '%' ? (n * 100).toLocaleString('en-IN', { maximumFractionDigits: 6 }) + '%' : n.toLocaleString('en-IN', { maximumFractionDigits: 8 })); };
+    var head = '<div class="hd" style="padding:0"><h3>Change history \u00b7 ' + esc(key) + (row.itemDescription ? ' <span class="note">' + esc(row.itemDescription) + '</span>' : '') + '</h3><button class="btn ghost sm" id="basePriceHistoryClose" type="button">Close</button></div>';
+    var wire = function () { var c = $('#basePriceHistoryClose'); if (c) c.onclick = function () { bpHistoryKey = ''; box.innerHTML = ''; }; };
+    box.innerHTML = head + '<p class="note">Loading history\u2026</p>'; wire();
+    if (scroll && box.scrollIntoView) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    try {
+      var list = await BASE_PRICE.history(key);
+      if (bpHistoryKey !== key) return;   // another parameter was opened meanwhile
+      box.innerHTML = head + '<p class="note">Current value: <b>' + fmtVal(row.rate) + '</b> ' + esc(row.unit || '') + ' \u00b7 last updated by ' + esc(row.updatedBy || 'System defaults') + (row.updatedAt ? ' on ' + esc(new Date(row.updatedAt).toLocaleString()) : '') + '</p>' +
+        (list.length ? '<div class="scroll"><table><thead><tr><th>Changed</th><th>By</th><th class="n">Previous</th><th class="n">New</th><th>Reason</th><th>Version</th></tr></thead><tbody>' + list.map(function (x) {
+          return '<tr><td>' + esc(x.modifiedAt ? new Date(x.modifiedAt).toLocaleString() : '') + '</td><td>' + esc(x.modifiedBy) + '</td><td class="n">' + fmtVal(x.previousValue) + '</td><td class="n">' + fmtVal(x.newValue) + '</td><td>' + esc(x.reason) + '</td><td>' + esc(x.version) + '</td></tr>'; }).join('') + '</tbody></table></div>'
+          : '<p class="note">No changes recorded since the default value was loaded.</p>');
+      wire();
+    } catch (e) {
+      if (bpHistoryKey !== key) return;
+      box.innerHTML = head + '<p class="note" style="color:var(--bad,#b00020)">Could not load the history: ' + esc(e.message || e) + '</p>'; wire();
+    }
+  }
   function renderBasePrice() {
     if (!window.BASE_PRICE || !$('#basePriceEditor')) return;
+    readBasePriceDraft();
     var q = ($('#basePriceSearch').value || '').trim().toLowerCase(), category = $('#basePriceCategory').value, rows = BASE_PRICE.rows;
     var categories = Array.from(new Set(rows.map(function (r) { return r.category; })));
     var select = $('#basePriceCategory'), prev = select.value;
@@ -1558,18 +1617,17 @@
       var key = el.dataset.bpKey;
       el.oninput = function () {
         bpDraft[key] = el.value;
+        rememberBasePriceDraft();
         $$('#basePriceEditor .bp-rate').forEach(function (x) { if (x.dataset.bpKey === key && x !== el) x.value = el.value; });
       };
     });
-    $$('#basePriceEditor [data-bp-history]').forEach(function (b) { b.onclick = async function () {
-      try {
-        var list = await BASE_PRICE.history(b.dataset.bpHistory);
-        $('#basePriceHistory').innerHTML = '<h3>Change history · ' + esc(b.dataset.bpHistory) + '</h3>' + (list.length ? '<div class="scroll"><table><thead><tr><th>Changed</th><th>By</th><th>Previous</th><th>New</th><th>Reason</th><th>Version</th></tr></thead><tbody>' + list.map(function (x) { return '<tr><td>' + esc(new Date(x.modifiedAt).toLocaleString()) + '</td><td>' + esc(x.modifiedBy) + '</td><td class="n">' + esc(x.previousValue) + '</td><td class="n">' + esc(x.newValue) + '</td><td>' + esc(x.reason) + '</td><td>' + esc(x.version) + '</td></tr>'; }).join('') + '</tbody></table></div>' : '<p class="note">No changes recorded.</p>');
-      } catch (e) { toast(e.message); }
-    }; });
+    $$('#basePriceEditor [data-bp-history]').forEach(function (b) { b.onclick = function () { showBasePriceHistory(b.dataset.bpHistory, true); }; });
+    // keep an already-open history panel in step with the table (it lives outside the re-rendered editor)
+    if (bpHistoryKey && !$('#basePriceHistory').innerHTML) showBasePriceHistory(bpHistoryKey, false);
   }
   $('#basePriceSearch').oninput = renderBasePrice; $('#basePriceCategory').onchange = renderBasePrice;
-  $('#basePriceCancel').onclick = function () { bpDraft = {}; $('#basePriceReason').value = ''; renderBasePrice(); };
+  $('#basePriceReason').oninput = rememberBasePriceDraft;
+  $('#basePriceCancel').onclick = function () { bpDraft = {}; $('#basePriceReason').value = ''; rememberBasePriceDraft(); renderBasePrice(); };
   $('#basePriceSave').onclick = async function () {
     if (bpSaving || !basePriceCanEdit()) return;
     try {
@@ -1581,16 +1639,17 @@
         var raw = r.unit === '%' ? Number((display / 100).toFixed(8)) : display;
         if (raw !== Number(r.rate)) updates.push({ parameterName: r.parameterName, rate: raw });
       });
-      if (!updates.length) { toast('No Base Price changes to save.'); return; }
+      if (!updates.length) { bpDraft = {}; $('#basePriceReason').value = ''; rememberBasePriceDraft(); toast('No Base Price changes to save.'); return; }
       if (reason.length < 3) throw Error('Enter a reason for the pricing change (at least 3 characters).');
       bpSaving = true; $('#basePriceSave').disabled = $('#basePriceCancel').disabled = $('#basePriceReason').disabled = true;
       renderBasePrice();
-      await BASE_PRICE.update(updates, reason); bpDraft = {}; $('#basePriceReason').value = '';
+      await BASE_PRICE.update(updates, reason); bpDraft = {}; $('#basePriceReason').value = ''; rememberBasePriceDraft();
       toast('Base Price Master saved. New quotations will use these values.');
+      if (bpHistoryKey) showBasePriceHistory(bpHistoryKey, false);
     } catch (e) { toast(e.message); }
     finally { bpSaving = false; $('#basePriceSave').disabled = $('#basePriceCancel').disabled = $('#basePriceReason').disabled = false; renderBasePrice(); }
   };
-  document.addEventListener('base-price-loaded', function () { if (!$('#mastersPanel').hidden) renderMasters(); refreshRfq(); });
+  document.addEventListener('base-price-loaded', function () { if (!$('#mastersPanel').hidden && !editingMasters()) renderMasters(); refreshRfq(); });
   function refreshRfq() { if (S.lines.length) { suggestAll(); render(); } customerHint(); }
   document.addEventListener('lpp-changed', refreshRfq);
   (function () { var cb = document.getElementById('rfqUseLpp'); if (!cb) return; cb.checked = useLpp(); cb.onchange = function () { try { localStorage.setItem('rfq.useLpp', cb.checked ? '1' : '0'); } catch (e) { /* ignore */ } refreshRfq(); }; })();
@@ -1778,12 +1837,13 @@
     syncBadge(e.detail);
     // The user role arrives asynchronously from /api/whoami. Re-render the pricing
     // controls after authentication so an admin does not remain stuck in read-only UI.
-    if (!$('#mastersPanel').hidden && window.BASE_PRICE) renderBasePrice();
+    if (!$('#mastersPanel').hidden && window.BASE_PRICE && !editingMasters()) renderBasePrice();
   });
-  document.addEventListener('rfq-data-changed', function () {
+  document.addEventListener('rfq-data-changed', function (e) {
     fillCustomerList();
-    var busy = document.activeElement && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.closest('#mastersPanel');
-    if (!$('#mastersPanel').hidden && !busy) renderMasters();
+    if (!$('#mastersPanel').hidden && !editingMasters()) renderMasters();
+    if (e.detail && e.detail.basePriceVersion > BASE_PRICE.version()) BASE_PRICE.reload().catch(function () {});
+    refreshRfq();
     if (!$('#rfqDashboard').hidden && window.RFQ_DASH) RFQ_DASH.render();
   });
   M.connect().catch(function () { return M.status(); }).then(function (st) {
