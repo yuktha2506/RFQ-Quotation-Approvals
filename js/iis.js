@@ -1,11 +1,3 @@
-/* Incoming Inspection Sheet (IIS) module.
-   - Builds an inspection plan (raw material by grade / thickness, bought-out items) from a saved RFQ / quotation.
-   - Creates IIS records (formats MTC/U2/QA/F-IIS-01 raw material and F-IIS-02 bought-out) with checks taken
-     from the IIS specification master; observations give an automatic OK / NOT OK result per check.
-   - QA decision (Accepted / Accepted under deviation / Rejected) is enforced on the server: approvers and
-     administrators only, NCR number needed to reject, deviation text needed to accept under deviation; a decided
-     IIS is locked.
-   - Exports one IIS, the register and the plan to Excel (ExcelJS, live result formulas), and prints one IIS. */
 (function () {
   'use strict';
   var M = RFQ_MASTERS;
