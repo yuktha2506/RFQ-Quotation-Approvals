@@ -13,12 +13,9 @@ const RFQ_MASTERS = (() => {
   const empty = () => ({ version: 1, seeded: false, customers: [], rm: [], bop: [], usage: [], prices: [], rfqs: [], iis: [], iisSpec: [], tracker: [], trackerFmt: [], lpp: [], uploads: [], bomdocs: [] });
   let db = empty();
 
-  /* ---------- storage ----------
-     Local mode: localStorage only (one browser).
-     Shared mode: when the server answers /api/whoami, every save sends only the records that changed
-     (by id) to /api/sync; the server merges them and returns the shared data. Other users' changes
-     arrive by polling every 20 s. localStorage keeps a copy so the page still opens if the server is down. */
+  
   const TABLES = ['customers', 'rm', 'bop', 'usage', 'prices', 'rfqs', 'iis', 'iisSpec', 'tracker', 'trackerFmt', 'lpp', 'uploads', 'bomdocs'];
+  const PRICE_TABLES = ['rm', 'bop'];
   const SYNC = { shared: false, user: '', version: -1, base: null, counter: 0, sentCounter: 0, inflight: false, again: false, timer: null, poll: null, lastOk: null, error: '', seededSent: false };
   const emit = (name, detail) => { try { document.dispatchEvent(new CustomEvent(name, { detail })); } catch (e) { /* node tests */ } };
   function ensureIds() { TABLES.forEach((t) => { db[t].forEach((r) => { if (!r.id) r.id = uid(); }); }); }
@@ -28,7 +25,11 @@ const RFQ_MASTERS = (() => {
     return db;
   }
   function saveLocal() { try { localStorage.setItem(KEY, JSON.stringify(db)); return true; } catch (e) { return false; } }
-  function save() { ensureIds(); saveLocal(); if (SYNC.shared) { SYNC.counter++; schedule(); } return true; }
+  function save() {
+    ensureIds(); saveLocal();
+    if (SYNC.shared && SYNC.base) { SYNC.counter++; rememberPrices(); schedule(); }
+    return true;
+  }
   function data() { return db; }
   function replace(next) { db = Object.assign(empty(), next); ensureIds(); return db; }
 
@@ -43,10 +44,43 @@ const RFQ_MASTERS = (() => {
     });
     return { changes: ch, count: n };
   }
-  function adopt(server) {
+  function priceQueueKey() { return KEY + '.pending-prices:' + location.pathname + ':' + SYNC.login; }
+  function pendingPrices() {
+    try { return JSON.parse(sessionStorage.getItem(priceQueueKey()) || '{}'); } catch (e) { return {}; }
+  }
+  function rememberPrices() {
+    const pending = {};
+    PRICE_TABLES.forEach((table) => {
+      const before = SYNC.base[table], current = new Set(db[table].map((row) => row.id));
+      const deleted = Array.from(before.keys()).filter((id) => !current.has(id));
+      const upsert = db[table].filter((row) => before.get(row.id) !== JSON.stringify(row)).map((row) => {
+        const old = JSON.parse(before.get(row.id) || 'null');
+        return { row, fields: old && Object.keys(row).filter((key) => JSON.stringify(old[key]) !== JSON.stringify(row[key])) };
+      });
+      if (deleted.length || upsert.length) pending[table] = { deleted, upsert };
+    });
+    try {
+      if (Object.keys(pending).length) sessionStorage.setItem(priceQueueKey(), JSON.stringify(pending));
+      else sessionStorage.removeItem(priceQueueKey());
+    } catch (e) { /* The in-memory sync remains available. */ }
+  }
+  function adopt(server, replayPrices) {
     db = Object.assign(empty(), server.data); ensureIds();
     SYNC.version = server.version; SYNC.base = serial(); SYNC.lastOk = new Date(); SYNC.error = '';
-    saveLocal(); emit('rfq-data-changed', { version: server.version });
+    if (replayPrices) {
+      const pending = pendingPrices();
+      PRICE_TABLES.forEach((table) => {
+        const change = pending[table]; if (!change) return;
+        db[table] = db[table].filter((row) => !change.deleted.includes(row.id));
+        change.upsert.forEach(({ row, fields }) => {
+          const match = db[table].find((item) => item.id === row.id || (row.code && norm(item.code) === norm(row.code)));
+          if (match) (fields || Object.keys(row)).forEach((field) => { if (field !== 'id') match[field] = row[field]; });
+          else if (!fields) db[table].push(row);
+        });
+      });
+    }
+    rememberPrices();
+    saveLocal(); emit('rfq-data-changed', { version: server.version, basePriceVersion: server.basePriceVersion });
   }
   async function http(url, opt) {
     const r = await fetch(url, Object.assign({ cache: 'no-store', credentials: 'same-origin' }, opt || {}));
@@ -57,7 +91,7 @@ const RFQ_MASTERS = (() => {
   }
   function schedule() { clearTimeout(SYNC.timer); SYNC.timer = setTimeout(push, 400); }
   async function push() {
-    if (!SYNC.shared) return;
+    if (!SYNC.shared || !SYNC.base) return;
     if (SYNC.inflight) { SYNC.again = true; return; }
     const d = diff(SYNC.base), seeded = db.seeded && !SYNC.seededSent;
     if (!d.count && !seeded) return;
@@ -68,14 +102,16 @@ const RFQ_MASTERS = (() => {
       const keepalive = (d.changes.rm || d.changes.bop) && typeof TextEncoder !== 'undefined' && new TextEncoder().encode(body).length <= 60000;
       const res = await http('api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: !!keepalive });
       if (seeded) SYNC.seededSent = true;
-      if (SYNC.counter === sentAt) adopt(res); else { SYNC.base = sentBase; SYNC.version = res.version; SYNC.again = true; }
+      if (SYNC.counter === sentAt) adopt(res);
+      else { SYNC.base = sentBase; SYNC.version = res.version; rememberPrices(); SYNC.again = true; }
       if (res.notes && res.notes.length) emit('rfq-notes', res.notes);
       emit('rfq-sync', status('ok'));
-    } catch (e) { SYNC.error = e.message; emit('rfq-sync', status('error')); setTimeout(schedule, 5000); }
+      return true;
+    } catch (e) { SYNC.error = e.message; emit('rfq-sync', status('error')); setTimeout(schedule, 5000); return false; }
     finally { SYNC.inflight = false; if (SYNC.again) { SYNC.again = false; schedule(); } }
   }
   async function pull() {
-    if (!SYNC.shared || SYNC.inflight || diff(SYNC.base).count) return false;
+    if (!SYNC.shared || !SYNC.base || SYNC.inflight || diff(SYNC.base).count) return false;
     try {
       const res = await http('api/data?v=' + SYNC.version);
       if (!res.same && !SYNC.inflight && !diff(SYNC.base).count) adopt(res);
@@ -110,13 +146,14 @@ const RFQ_MASTERS = (() => {
     SYNC.error = '';
     const local = db, migrated = (typeof localStorage !== 'undefined' && localStorage.getItem(KEY + '.migrated')) || '';
     const sid = String(server.data && server.data.seeded) + ':' + location.host + location.pathname;
-    adopt(server);
+    adopt(server, true);
     if (migrated !== sid) {
       const ids = {}; TABLES.forEach((t) => { ids[t] = new Set(db[t].map((r) => r.id)); });
       let n = 0; TABLES.forEach((t) => { (local[t] || []).forEach((r) => { if (r.id && !ids[t].has(r.id)) { db[t].push(r); n++; } }); });
       try { localStorage.setItem(KEY + '.migrated', sid); } catch (e) { /* ignore */ }
-      if (n) { SYNC.counter++; await push(); }
+      if (n) SYNC.counter++;
     }
+    if (diff(SYNC.base).count) { rememberPrices(); await push(); }
     clearInterval(SYNC.poll); SYNC.poll = setInterval(pull, 20000);
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (!document.hidden) pull(); });
     emit('rfq-sync', status('ok'));
@@ -126,10 +163,20 @@ const RFQ_MASTERS = (() => {
   const currentUser = () => SYNC.user;
   const me = () => SYNC.me || null;
   /* wait until every local change has reached the server */
-  async function flush() { clearTimeout(SYNC.timer); for (let i = 0; i < 50; i++) { if (!SYNC.inflight && !diff(SYNC.base).count) return true; if (!SYNC.inflight) await push(); else await new Promise((r) => setTimeout(r, 120)); } return false; }
+  async function flush() {
+    if (!SYNC.shared || !SYNC.base) return false;
+    clearTimeout(SYNC.timer);
+    for (let i = 0; i < 50; i++) {
+      if (!SYNC.inflight) {
+        if (!diff(SYNC.base).count) return true;
+        if (!await push()) return false;
+      } else await new Promise((r) => setTimeout(r, 120));
+    }
+    return false;
+  }
   async function call(url, body) {
     const res = await http(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
-    if (res && res.data) adopt(res);
+    if (res && res.data) adopt(res, true);
     return res;
   }
   async function approval(id, action, comment) { await flush(); return call('api/approval', { id, action, comment }); }
@@ -464,7 +511,7 @@ const RFQ_MASTERS = (() => {
   }
 
   /* used by the BOM document register: the server numbers the document and returns the shared data */
-  function adoptServer(res) { if (res && res.data) adopt(res); }
+  function adoptServer(res) { if (res && res.data) { adopt(res, true); if (diff(SYNC.base).count) schedule(); } }
   return { adoptServer, load, save, data, replace, seedFromTemplate, setBasePriceProvider, upsert, findCustomer, addCustomer, classify, unitWeight, sectionKgPerM, barDims, recommendMaterial, recommendRate, rmCandidates, rmMasterOverride, bopCandidates, cost, learn, setStatus, STATUSES, connect, status, pull, currentUser, me, flush, approval, logout, changePassword, users, APPROVAL_ONLY, NEEDS_APPROVAL, exportXlsx, importXlsx, norm, num, uid, today, realGrade };
 })();
 if (typeof module !== 'undefined') module.exports = RFQ_MASTERS;
