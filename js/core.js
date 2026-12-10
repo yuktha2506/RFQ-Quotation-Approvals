@@ -403,13 +403,15 @@ const CORE = (() => {
 
   function plasmaCut(line) {
     const profile = line.plasmaProfile;
+    const length = Number(line.cutLengthMm);
+    const recorded = Number.isFinite(length) && length > 0 ? length : null;
     if (profile && (line.operationSources || {}).cutLengthMm !== 'manual' &&
         Number.isFinite(profile.outerMm) && profile.outerMm > 0 &&
         Number.isFinite(profile.holesMm) && profile.holesMm >= 0) {
-      return { cutMm: profile.outerMm + profile.holesMm, profile };
+      if (!profile.unresolvedCount) return { cutMm: profile.outerMm + profile.holesMm, profile };
+      if (recorded == null) return { cutMm: null, profile };
     }
-    const length = Number(line.cutLengthMm);
-    return { cutMm: Number.isFinite(length) && length > 0 ? length : null, profile: null };
+    return { cutMm: recorded, profile: null };
   }
   return { DENS, calc, parseDrawing, buildRow, buildWorkbook, linesFromItems, rowWt, HEAD, dimensionText, rectangularTube, rectangularTubeWeight, isBoughtOutDrawingPart, plasmaCut };
 })();
