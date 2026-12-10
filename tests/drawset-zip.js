@@ -133,11 +133,18 @@ async function main() {
   const master = await fs.readFile(path.join(root, 'samples', 'ACM-100-00 Mounting frame GA.pdf'));
   const child = await fs.readFile(path.join(root, 'samples', 'ACM-100-02.pdf'));
   const dxf = Buffer.from('0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nCUT\n10\n0\n20\n0\n11\n10\n21\n0\n0\nENDSEC\n0\nEOF\n');
+  const plate = Buffer.from([
+    0, 'SECTION', 2, 'HEADER', 9, '$INSUNITS', 70, 4, 0, 'ENDSEC',
+    0, 'SECTION', 2, 'ENTITIES', 0, 'LWPOLYLINE', 90, 4, 70, 1,
+    10, 0, 20, 0, 10, 120, 20, 0, 10, 120, 20, 30, 10, 0, 20, 30,
+    0, 'CIRCLE', 8, '02___PRT_ALL_AXES', 10, 60, 20, 15, 40, 4, 0, 'TEXT', 1, 'THICKNESS: 6 mm',
+    0, 'ENDSEC', 0, 'EOF',
+  ].join('\n'));
   await withServer(root, async (api, url, restart) => {
     const files = [['assembly/ACM-100-00.pdf', master], ['parts/ACM-100-02.pdf', child]];
     for (let i = 0; i < 1200; i++) {
       const pdf = i > 0 && i <= 620;
-      files.push(['parts/part-' + i + (pdf ? '.pdf' : '.dxf'), pdf ? child : dxf]);
+      files.push(['parts/part-' + i + (pdf ? '.pdf' : '.dxf'), pdf ? child : i === 0 ? plate : dxf]);
     }
     files.push(['duplicates/PART-0.dxf', dxf], ['bad.pdf', Buffer.from('invalid drawing')]);
     const id = await resumableUpload(api, url, restart, files);
@@ -145,10 +152,14 @@ async function main() {
     assert.equal(job.done, 1203);
     assert.equal(job.failed, 1);
     assert.equal(job.master, 0);
+    assert.equal(job.measurementVersion, 6);
     const result = await api('results&id=' + id);
     assert.equal(result.headers.get('content-encoding'), 'gzip');
     assert.equal(result.data.files.length, files.length);
     assert.deepEqual(result.data.files.map((file) => file.rel), files.map(([name]) => name));
+    const plateDimensions = result.data.files[2].detail.dimensions;
+    assert.deepEqual(plateDimensions.cutProfile, { outerMm: 300, holesMm: 8, holeCount: 1, otherCount: 0, unresolvedCount: 0 });
+    assert.equal(plateDimensions.thk, 6);
     assert.match(result.data.files[1202].error, /first copy used/);
     assert.ok(result.data.files[1203].error);
     const plain = await api('results&id=' + id, { headers: { 'Accept-Encoding': 'identity' } });
