@@ -19,7 +19,7 @@ const COOKIE = 'rfq_sid';
 const BASE_PRICE_DEFAULTS = require(path.join(ROOT, 'templates', 'base-price-master-defaults.json')).parameters;
 
 const TABLES = ['customers', 'rm', 'bop', 'usage', 'prices', 'rfqs', 'iis', 'iisSpec', 'tracker', 'trackerFmt', 'lpp', 'uploads', 'bomdocs'];
-const BUILD = '2026.12.09-drawset-protocol';
+const BUILD = '2026.12.10-plasma-cutting';
 const NATURAL_KEY = { customers: 'name', rm: 'code', bop: 'code', iis: 'iisNo', iisSpec: 'code', tracker: 'key', trackerFmt: 'key', lpp: 'item', uploads: 'hash' };
 const IIS_FINAL = ['Accepted', 'Accepted under deviation', 'Rejected'];
 const ROLES = ['admin', 'approver', 'estimator', 'viewer'];
