@@ -53,30 +53,237 @@
     if(!Object.keys(result.values).length)result.warnings.push('No operation-labelled lengths found. Dimension callouts are listed for manual assignment; ordinary dimensions are not assumed to be cut, bend, weld or machining lengths.');
     return result;
   }
+  var TAU = 2 * Math.PI;
+  var wrapAngle = function (angle) { return (angle % TAU + TAU) % TAU; };
+  function arcEnds(center, radius, angle, sweep) {
+    function at(a) { return [center[0] + radius * Math.cos(a), center[1] + radius * Math.sin(a)]; }
+    return { start: at(angle), end: at(angle + sweep), arc: { center: center, radius: radius, angle: angle, sweep: sweep } };
+  }
+  function polyEdges(points, closed) {
+    var edges = [];
+    for (var i = 0, count = points.length - (closed ? 0 : 1); i < count; i++) {
+      var p = points[i], q = points[(i + 1) % points.length], bulge = p[2];
+      var edge = { start: p.slice(0, 2), end: q.slice(0, 2) };
+      var dx = q[0] - p[0], dy = q[1] - p[1];
+      if (bulge && (dx || dy)) {
+        var offset = (1 / bulge - bulge) / 4;
+        var center = [(p[0] + q[0]) / 2 - dy * offset, (p[1] + q[1]) / 2 + dx * offset];
+        var angle = Math.atan2(p[1] - center[1], p[0] - center[0]);
+        var sweep = 4 * Math.atan(bulge);
+        edge.arc = { center: center, radius: Math.hypot(p[0] - center[0], p[1] - center[1]), angle: sweep < 0 ? angle + sweep : angle, sweep: Math.abs(sweep) };
+      }
+      edges.push(edge);
+    }
+    return edges;
+  }
+  function span(edges, angle) {
+    var x = Math.cos(angle), y = Math.sin(angle), min = Infinity, max = -Infinity;
+    function include(value) { min = Math.min(min, value); max = Math.max(max, value); }
+    edges.forEach(function (edge) {
+      include(edge.start[0] * x + edge.start[1] * y);
+      include(edge.end[0] * x + edge.end[1] * y);
+      var arc = edge.arc;
+      if (!arc) return;
+      var center = arc.center[0] * x + arc.center[1] * y;
+      if (wrapAngle(angle - arc.angle) <= arc.sweep + 1e-9) include(center + arc.radius);
+      if (wrapAngle(angle + Math.PI - arc.angle) <= arc.sweep + 1e-9) include(center - arc.radius);
+    });
+    return [min, max];
+  }
+  function edgeLength(edge) {
+    return edge.arc ? edge.arc.radius * edge.arc.sweep : Math.hypot(edge.end[0] - edge.start[0], edge.end[1] - edge.start[1]);
+  }
+  function outlineSegments(edges) {
+    var segments = [];
+    edges.forEach(function (edge) {
+      var arc = edge.arc;
+      if (!arc) { segments.push([edge.start, edge.end]); return; }
+      var count = Math.ceil(arc.sweep / (Math.PI / 90)), point = null;
+      for (var i = 0; i <= count; i++) {
+        var angle = arc.angle + arc.sweep * i / count;
+        var next = [arc.center[0] + arc.radius * Math.cos(angle), arc.center[1] + arc.radius * Math.sin(angle)];
+        if (point) segments.push([point, next]);
+        point = next;
+      }
+    });
+    return segments;
+  }
+  function insideOutline(point, segments) {
+    var inside = false, x = point[0], y = point[1];
+    for (var segment of segments) {
+      var a = segment[0], b = segment[1];
+      if ((a[1] > y) !== (b[1] > y) && x < a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1])) inside = !inside;
+    }
+    return inside;
+  }
+  function circularDiameter(profile, tolerance) {
+    var first = profile.edges[0].arc;
+    if (!first) return 0;
+    var sweep = 0;
+    for (var edge of profile.edges) {
+      var arc = edge.arc;
+      if (!arc || Math.abs(arc.radius - first.radius) > tolerance ||
+        Math.hypot(arc.center[0] - first.center[0], arc.center[1] - first.center[1]) > tolerance) return 0;
+      sweep += arc.sweep;
+    }
+    var diameter = first.radius * 2;
+    return Math.abs(sweep - TAU) < 1e-5 && [profile.x, profile.y].every(function (range) {
+      return Math.abs(range[1] - range[0] - diameter) <= tolerance;
+    }) ? diameter : 0;
+  }
+  function profileSize(geometry, scale) {
+    var tolerance = 0.05 / scale, nodes = new Map(), cells = new Map(), seen = new Set(), profiles = [], next = 0;
+    function key(point) {
+      var x = Math.floor(point[0] / tolerance), y = Math.floor(point[1] / tolerance);
+      for (var i = x - 1; i <= x + 1; i++) for (var j = y - 1; j <= y + 1; j++) {
+        var cell = cells.get(i + ',' + j) || [];
+        var match = cell.find(function (node) { return Math.hypot(node.point[0] - point[0], node.point[1] - point[1]) <= tolerance; });
+        if (match) return match.id;
+      }
+      var name = x + ',' + y;
+      if (!cells.has(name)) cells.set(name, []);
+      var id = next++; cells.get(name).push({ point: point, id: id });
+      return id;
+    }
+    var edges = geometry.filter(function (edge) {
+      if (!edge.start.concat(edge.end).every(Number.isFinite)) return false;
+      return edge.arc || Math.hypot(edge.start[0] - edge.end[0], edge.start[1] - edge.end[1]) > tolerance;
+    });
+    edges.forEach(function (edge) {
+      var a = key(edge.start), b = edge.closed ? a : key(edge.end);
+      edge.nodes = [a, b];
+      edge.nodes.forEach(function (id) { if (!nodes.has(id)) nodes.set(id, []); nodes.get(id).push(edge); });
+    });
+    var openCount = 0;
+    for (var edge of edges) {
+      if (seen.has(edge)) continue;
+      var pending = [edge], component = [], closed = true;
+      seen.add(edge);
+      while (pending.length) {
+        var current = pending.pop(); component.push(current);
+        for (var id of current.nodes) {
+          var links = nodes.get(id);
+          if (links.length !== 2) closed = false;
+          for (var link of links) { if (!seen.has(link)) { seen.add(link); pending.push(link); } }
+        }
+      }
+      if (closed && (component.length >= 2 || component[0].closed)) {
+        var px = span(component, 0), py = span(component, Math.PI / 2);
+        var area = (px[1] - px[0]) * (py[1] - py[0]);
+        if (area > 0) profiles.push({ edges: component, x: px, y: py, area: area });
+      } else openCount++;
+    }
+    if (!profiles.length) return null;
+    var outer = profiles.reduce(function (a, b) { return a.area >= b.area ? a : b; });
+    var extentX = span(edges, 0), extentY = span(edges, Math.PI / 2);
+    function contains(outerSpan, all) { return all[0] >= outerSpan[0] - tolerance && all[1] <= outerSpan[1] + tolerance; }
+    if (!contains(outer.x, extentX) || !contains(outer.y, extentY)) return null;
+    // Check straight edges of the outer contour for a rotated flat blank. Arc extrema are included analytically.
+    var angles = new Set([0]);
+    outer.edges.forEach(function (e) {
+      if (e.arc || angles.size >= 256) return;
+      var angle = wrapAngle(Math.atan2(e.end[1] - e.start[1], e.end[0] - e.start[0])) % (Math.PI / 2);
+      angles.add(Math.round(angle * 1000000) / 1000000);
+    });
+    var best = { w: outer.x[1] - outer.x[0], h: outer.y[1] - outer.y[0], area: outer.area };
+    angles.forEach(function (angle) {
+      var u = span(outer.edges, angle), v = span(outer.edges, angle + Math.PI / 2);
+      var w = u[1] - u[0], h = v[1] - v[0];
+      if (w * h < best.area) best = { w: w, h: h, area: w * h };
+    });
+    function mm(value) { return Math.round(value * scale * 1000) / 1000; }
+    var perimeter = outer.edges.reduce(function (total, edge) { return total + edgeLength(edge); }, 0);
+    var holes = 0, holeCount = 0, unresolvedCount = openCount;
+    if (profiles.length > 1) {
+      var boundary = outlineSegments(outer.edges);
+      profiles.forEach(function (profile) {
+        if (profile === outer) return;
+        var diameter = circularDiameter(profile, tolerance);
+        if (diameter && insideOutline(profile.edges[0].arc.center, boundary) &&
+          outlineSegments(profile.edges).every(function (segment) { return insideOutline(segment[0], boundary); })) {
+          holes += diameter;
+          holeCount++;
+        } else unresolvedCount++;
+      });
+    }
+    return {
+      l: mm(Math.max(best.w, best.h)), b: mm(Math.min(best.w, best.h)),
+      cutProfile: { outerMm: perimeter * scale, holesMm: holes * scale, holeCount: holeCount, unresolvedCount: unresolvedCount }
+    };
+  }
   function decodeDxf(text, fileName) {
     var lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/), pairs = [];
     for (var i = 0; i + 1 < lines.length; i += 2) { var code = Number(lines[i].trim()); if (Number.isFinite(code)) pairs.push({ code: code, value: lines[i + 1].trim() }); }
-    var units = 4, section = '';
-    for (var j = 0; j < pairs.length; j++) { if (pairs[j].code === 2 && pairs[j].value === 'HEADER') section = 'HEADER'; else if (pairs[j].code === 0 && pairs[j].value === 'ENDSEC') section = ''; if (section === 'HEADER' && pairs[j].code === 9 && pairs[j].value === '$INSUNITS' && pairs[j + 1]) units = Number(pairs[j + 1].value) || 4; }
-    var scale = ({1:25.4,2:304.8,3:1609344,4:1,5:10,6:1000,7:1000000,8:0.0000254,9:0.000001,10:914.4,11:0.000001})[units] || 1;
-    var records = [], current = null;
+    var units = 0, metric = false, sheet = null, section = '';
+    for (var j = 0; j < pairs.length; j++) {
+      if (pairs[j].code === 2 && pairs[j].value === 'HEADER') section = 'HEADER';
+      if (pairs[j].code === 0 && pairs[j].value === 'ENDSEC') section = '';
+      if (section !== 'HEADER' || pairs[j].code !== 9) continue;
+      var value = pairs[j + 1], second = pairs[j + 2];
+      if (!value) continue;
+      if (pairs[j].value === '$INSUNITS') units = Number(value.value) || 0;
+      if (pairs[j].value === '$MEASUREMENT') metric = value.value === '1';
+      if (pairs[j].value === '$EXTMAX' && value.code === 10 && second && second.code === 20) sheet = [Number(value.value), Number(second.value)];
+    }
+    var unitScale = ({1:25.4,2:304.8,3:1609344,4:1,5:10,6:1000,7:1000000,8:0.0000254,9:0.0254,10:914.4,11:0.0000001,12:0.000001,13:0.001,14:100,15:10000,16:100000,17:1e12,18:1.495978707e14,19:9.460730472e18,20:3.085677581e19,21:1200000/3937})[units];
+    // The supplied legacy Pro/ENGINEER profiles identify mm through their metric export headers.
+    var isoSheet = sheet && [[210,297],[297,420],[420,594],[594,841],[841,1189]].some(function (size) {
+      var long = Math.max.apply(null, sheet), short = Math.min.apply(null, sheet), ratio = short / size[0];
+      return ratio > 0 && Math.abs(ratio - Math.round(ratio)) < 1e-6 && Math.abs(long - size[1] * ratio) < 0.01;
+    });
+    var profileMm = !units && (metric || isoSheet) && pairs.some(function (p) { return p.code === 999 && /\bPro\/ENGINEER\b/i.test(p.value); });
+    var scale = unitScale || 1, records = [], current = null;
     pairs.forEach(function (p) { if (p.code === 0) { if (current) records.push(current); current = { type: p.value.toUpperCase(), data: [] }; } else if (current) current.data.push(p); });
     if (current) records.push(current);
-    var textBits = [], entities = [], poly = null;
-    function vals(rec, code) { return rec.data.filter(function (p) { return p.code === code; }).map(function (p) { return Number(p.value); }); }
+    var textBits = [], entities = [], geometry = [], poly = null, modelSpace = false, unsupported = false;
     function first(rec, code, fallback) { var p = rec.data.find(function (x) { return x.code === code; }); return p ? p.value : fallback; }
-    function xy(rec) { var xs = vals(rec, 10), ys = vals(rec, 20), n = Math.min(xs.length, ys.length), pts = []; for (var k=0;k<n;k++) pts.push([xs[k],ys[k]]); return pts; }
-    function polyLength(pts, closed, scaleFactor) { var sum=0; for(var k=1;k<pts.length;k++) sum+=Math.hypot(pts[k][0]-pts[k-1][0],pts[k][1]-pts[k-1][1]); if(closed&&pts.length>2)sum+=Math.hypot(pts[0][0]-pts[pts.length-1][0],pts[0][1]-pts[pts.length-1][1]); return sum*scaleFactor; }
-    function pushPoly() { if(poly){entities.push({layer:poly.layer,length:polyLength(poly.points,!!(poly.flags&1),scale)});poly=null;} }
+    function point(rec, code) { return [Number(first(rec, code, NaN)), Number(first(rec, code + 10, NaN))]; }
+    function vertices(rec) {
+      var result = [], p;
+      rec.data.forEach(function (tag) {
+        if (tag.code === 10) { p = [Number(tag.value), NaN, 0]; result.push(p); }
+        if (p && tag.code === 20) p[1] = Number(tag.value);
+        if (p && tag.code === 42) p[2] = Number(tag.value);
+      });
+      return result;
+    }
+    function excluded(layer) { return /DIM|ANNOT|TEXT|TITLE|BORDER|FRAME|CONSTRUCT|CENTER|CENTRE|AXIS|AXES|BEND|FOLD|HIDDEN|ETCH|MARK|WELD/i.test(layer); }
+    function add(layer, edges, profile) {
+      var length = edges.reduce(function (total, edge) {
+        return total + edgeLength(edge);
+      }, 0);
+      if (Number.isFinite(length)) entities.push({ layer: layer, length: length * scale });
+      if (profile && !excluded(layer)) {
+        if (Number.isFinite(length)) edges.forEach(function (edge) { geometry.push(edge); });
+        else unsupported = true;
+      }
+    }
+    function pushPoly() { if (poly) { add(poly.layer, polyEdges(poly.points, !!(poly.flags & 1)), poly.planar); poly = null; } }
     records.forEach(function (r) {
-      var layer=String(first(r,8,'0'));
-      if(r.type==='POLYLINE'){pushPoly();poly={layer:layer,flags:Number(first(r,70,0)),points:[]};return;}
-      if(r.type==='VERTEX'&&poly){var p=xy(r)[0];if(p)poly.points.push(p);return;}
-      if(r.type==='SEQEND'){pushPoly();return;}
-      if(r.type==='LWPOLYLINE'){var pts=xy(r);entities.push({layer:layer,length:polyLength(pts,(Number(first(r,70,0))&1)!==0,scale)});return;}
-      if(r.type==='LINE'){var x1=Number(first(r,10,0)),y1=Number(first(r,20,0)),x2=Number(first(r,11,0)),y2=Number(first(r,21,0));entities.push({layer:layer,length:Math.hypot(x2-x1,y2-y1)*scale});return;}
-      if(r.type==='ARC'){var radius=Number(first(r,40,0)),a=Number(first(r,50,0)),b=Number(first(r,51,0)),delta=((b-a)%360+360)%360;entities.push({layer:layer,length:radius*delta*Math.PI/180*scale});return;}
-      if(r.type==='CIRCLE'){var radius=Number(first(r,40,0));entities.push({layer:layer,length:2*Math.PI*radius*scale});return;}
+      if (r.type === 'SECTION') { modelSpace = first(r, 2) === 'ENTITIES'; return; }
+      if (r.type === 'ENDSEC') { pushPoly(); modelSpace = false; return; }
+      if (!modelSpace || Number(first(r, 67, 0)) === 1) return;
+      var layer = first(r, 8, '0'), flags = Number(first(r, 70, 0));
+      var planar = !Number(first(r, 210, 0)) && !Number(first(r, 220, 0)) && Number(first(r, 230, 1)) === 1;
+      if (r.type === 'POLYLINE') { pushPoly(); poly = { layer: layer, flags: flags, planar: planar && !(flags & 120), points: [] }; if (!poly.planar && !excluded(layer)) unsupported = true; return; }
+      if (r.type === 'VERTEX' && poly) { poly.points.push(point(r, 10).concat(Number(first(r, 42, 0)))); return; }
+      if (r.type === 'SEQEND') { pushPoly(); return; }
+      if (r.type === 'LWPOLYLINE' || r.type === 'LINE' || r.type === 'ARC' || r.type === 'CIRCLE') {
+        if (r.type === 'LINE' && Number(first(r, 30, 0)) !== Number(first(r, 31, 0))) planar = false;
+        if (!planar && !excluded(layer)) unsupported = true;
+        if (r.type === 'LWPOLYLINE') add(layer, polyEdges(vertices(r), !!(flags & 1)), planar);
+        if (r.type === 'LINE') add(layer, [{ start: point(r, 10), end: point(r, 11) }], planar);
+        if (r.type === 'ARC' || r.type === 'CIRCLE') {
+          var circle = r.type === 'CIRCLE', radius = Number(first(r, 40, NaN));
+          var angle = circle ? 0 : Number(first(r, 50, NaN)) * Math.PI / 180;
+          var sweep = circle ? TAU : wrapAngle(Number(first(r, 51, NaN)) * Math.PI / 180 - angle);
+          if (!(radius > 0 && sweep > 0)) { if (!excluded(layer)) unsupported = true; return; }
+          var arc = arcEnds(point(r, 10), radius, angle, sweep); arc.closed = circle;
+          add(layer, [arc], planar);
+        }
+        return;
+      }
+      if (/^(?:INSERT|ELLIPSE|SPLINE|HATCH|SOLID|REGION|3DFACE|MESH)$/.test(r.type) && !excluded(layer)) unsupported = true;
       if(r.type==='TEXT'||r.type==='MTEXT'||r.type==='ATTRIB'||r.type==='ATTDEF') { var t=r.data.filter(function(p){return p.code===1||p.code===3;}).map(function(p){return p.value;}).join(' '); if(t)textBits.push(t); }
     });
     pushPoly();
@@ -86,7 +293,17 @@
     var title=(metaText.match(/(?:TITLE|PART\s*NAME|DESCRIPTION)\s*[:=]\s*([^\r\n]+)/i)||[])[1]||'';
     if(!Object.keys(values).length)warnings.push('No operation-labelled length or operation-named DXF layer was found. Geometry is not assigned to a process automatically.');
     var dimensions=[],dimSeen=new Set();textBits.join(' ').replace(/\b(\d+(?:\.\d+)?)\s*(mm|cm|m|in|ft)\b/ig,function(_,n,u){var v=Math.round(Number(n)*unitMm(u)*10)/10;if(v>0&&!dimSeen.has(v)){dimSeen.add(v);dimensions.push({value:v,unit:'mm'});}return _;});
-    return {meta:{drgNo:drg,title:title,rev:'',material:'',weight:null},rows:[],operations:{values:values,warnings:warnings,dimensionCandidates:dimensions.slice(0,30),findings:processFindings(metaText,null)},format:'DXF'};
+    var blank = {}, outline = !unsupported && (unitScale || profileMm) && geometry.length ? profileSize(geometry, scale) : null;
+    if (outline) Object.assign(blank, outline, { sizeSource: profileMm ? 'DXF flat profile (legacy Pro/ENGINEER mm export)' : 'DXF flat profile' });
+    else if (geometry.length || unsupported) blank.note = !unitScale && !profileMm ? 'DXF profile units are unspecified.' : 'DXF does not contain one verifiable closed flat profile.';
+    var thicknesses = new Set(), annotations = /\b(\d+(?:\.\d+)?)\s*(mm|cm|m|in|ft)?\s*(?:THK\b|THICKNESS\b)|\b(?:THK|THICKNESS)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(mm|cm|m|in|ft)?\b/ig;
+    for (var label of metaText.matchAll(annotations)) {
+      var thickness = Number(label[1] || label[3]) * (label[2] || label[4] ? unitMm(label[2] || label[4]) : unitScale || (profileMm ? 1 : NaN));
+      if (thickness > 0) thicknesses.add(Math.round(thickness * 1000) / 1000);
+    }
+    if (thicknesses.size === 1) { blank.thk = thicknesses.values().next().value; blank.thicknessSource = 'DXF thickness annotation'; }
+    if (thicknesses.size > 1) blank.note = [blank.note, 'DXF has conflicting thickness annotations.'].filter(Boolean).join(' ');
+    return {meta:{drgNo:drg,title:title,rev:'',material:'',weight:null},rows:[],dimensions:blank,operations:{values:values,warnings:warnings,dimensionCandidates:dimensions.slice(0,30),findings:processFindings(metaText,null)},format:'DXF'};
   }
   function step(text, fileName) {
     var content=String(text||''), annotations=[];
@@ -98,6 +315,26 @@
     labelled.dimensionCandidates=dimensions.slice(0,30); labelled.findings=processFindings(annotations.join('\n'),null);
     if(!Object.keys(labelled.values).length)labelled.warnings.push('STEP model has no operation-labelled length properties. Dimension properties are listed for manual assignment; model geometry alone does not identify process lengths.');
     return {meta:{drgNo:drg,title:title,rev:'',material:'',weight:null},rows:[],operations:labelled,format:'STEP'};
+  }
+  function mergePlateDimensions(line, blank, name) {
+    if (!blank) return [];
+    var sources = Object.assign({}, line.dimensionSources), applied = [], notes = [];
+    function use(field, value, source) {
+      if (!(Number.isFinite(value) && value > 0) || sources[field] === 'manual' || sources[field] === 'Excel BOM') return;
+      line[field] = value; sources[field] = source + (name ? ' · ' + name : ''); applied.push(field);
+    }
+    if (blank.sizeSource) {
+      use('l', blank.l, blank.sizeSource);
+      use('b', blank.b, blank.sizeSource);
+    }
+    if (+line.thk > 0 && blank.thk && Math.abs(+line.thk - blank.thk) > 0.05) {
+      notes.push('DXF thickness ' + blank.thk + ' mm differs from the recorded ' + line.thk + ' mm. Verify the thickness.');
+    } else if (!line.thk && blank.thicknessSource) use('thk', blank.thk, blank.thicknessSource);
+    if (!line.thk && blank.sizeSource) notes.push('Thickness needs a drawing or stock specification.');
+    if (blank.note) notes.push(blank.note);
+    line.dimensionNote = notes.join(' ');
+    if (applied.length) line.dimensionSources = sources;
+    return applied;
   }
   async function readCad(file) {
     var ext=(file.name.split('.').pop()||'').toLowerCase();
@@ -113,5 +350,5 @@
     }
     throw Error('Use PDF, DXF, STEP or DWG for the master drawing.');
   }
-  window.DRAWING_EXTRACT={pdf:pdf,readCad:readCad,fromDxfText:decodeDxf,fromStepText:step};
+  window.DRAWING_EXTRACT={pdf:pdf,readCad:readCad,fromDxfText:decodeDxf,fromStepText:step,mergePlateDimensions:mergePlateDimensions};
 })();
