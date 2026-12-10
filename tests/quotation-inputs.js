@@ -14,7 +14,7 @@ async function checkQuotationInputs() {
   const prices = {
     values: { R_CA: 5, R_PL_T: 50 },
     getValue(key) { return this.values[key]; },
-    async reload() { this.values = { R_CA: 10, R_PL_T: 70, R_VEH: 1.5, R_SCRAPREC: 0.85, R_SCRAP: 28, R_CUT: 8, R_WELD: 20, R_BLAST: 5, R_PAINT: 7 }; },
+    async reload() { this.values = { R_CA: 10, R_PL_T: 70, R_PL_K: 72, R_VEH: 1.5, R_SCRAPREC: 0.85, R_SCRAP: 28, R_CUT: 8, R_WELD: 20, R_BLAST: 5, R_PAINT: 7 }; },
   };
   const lines = [
     { id: 'plate', partNo: 'P-1', desc: 'PLATE', type: 'PLATE', thk: 3, l: 250, b: 55, qty: 2, wt: 0.288,
@@ -24,6 +24,8 @@ async function checkQuotationInputs() {
       plasmaProfile: { outerMm: 260, holesMm: 0, holeCount: 0 }, cutLengthMm: 275, operationSources: { cutLengthMm: 'manual' } },
     { id: 'clamp', partNo: 'HC-1', desc: 'HOSE CLAMP', qty: 4, rate: 15, wt: 0.2 },
     { id: 'seal', partNo: 'S-1', desc: 'SEAL', qty: 2, rate: 30, bomWt: 0.4, kind: 'BOP', kindLocked: true },
+    { id: 'boss', partNo: 'B-1', desc: 'Boss mounting plate', type: 'PLATE', thk: 5, l: 50, b: 20,
+      qty: 3, subDrg: { drgNo: 'B-1' }, plasmaProfile: { outerMm: 140, holesMm: 0, holeCount: 0 } },
   ];
   const blob = await RFQ_QUOTE_OUTPUT.build({
     state: { lines, restored: { drgNo: 'GA-1' }, basePriceSnapshot: { values: { R_CA: 5, R_PL_T: 50 } } },
@@ -35,7 +37,8 @@ async function checkQuotationInputs() {
   const main = workbook.getWorksheet('2 MAIN');
   const detail = workbook.getWorksheet('03 GA-1');
   assert.equal(main.getCell('F7').value, null);
-  assert.equal(main.getCell('G7').value, 0.576 + 0.10362);
+  assert.match(main.getCell('G7').formula, /^'03 GA-1'!N\d+$/, 'MAIN drawing weight is linked to the working-sheet total');
+  assert.equal(main.getCell('G7').result, 0.576 + 0.10362);
   assert.equal(main.getCell('G8').formula, 'IF(COUNT(F7,G7)=2,F7*G7,"")');
 
   let yellowCells = 0;
@@ -50,8 +53,17 @@ async function checkQuotationInputs() {
   const rows = [];
   detail.eachRow((row) => rows.push(row));
   const plate = rows.find((r) => r.getCell('C').value === 'P-1');
-  assert.equal(plate.getCell('K').value, 10);
-  assert.equal(plate.getCell('Q').value, 71.5);
+  assert.equal(plate.getCell('K').result, 10);
+  assert.match(plate.getCell('K').formula, /^IF\(G\d+<=6,RATES!\$C\$\d+,IF\(G\d+>25,RATES!\$C\$\d+,RATES!\$C\$\d+\)\)$/, 'cutting allowance follows the thickness band on RATES');
+  assert.equal(plate.getCell('Q').result, 71.5);
+  assert.match(plate.getCell('Q').formula, /^IF\(G\d+<=10,RATES!.*\)\+RATES!/, 'RM rate = plate rate by thickness + vehicle');
+  const pn = plate.number;
+  assert.equal(plate.getCell('N').formula, `IF(ISNUMBER(M${pn}),M${pn}*L${pn},"")`);
+  assert.match(plate.getCell('O').formula, /^IF\(COUNT\(G\d+:I\d+\)=3,\(H\d+\+K\d+\)\*\(I\d+\+K\d+\)\*G\d+\*RATES!\$C\$\d+\/1000000/);
+  assert.ok(Math.abs(plate.getCell('O').result - 260 * 65 * 3 * 7.85 / 1e6) < 1e-9);
+  assert.equal(plate.getCell('P').formula, `IF(ISNUMBER(O${pn}),O${pn}*L${pn},"")`);
+  assert.equal(plate.getCell('R').formula, `IF(COUNT(P${pn},Q${pn})=2,P${pn}*Q${pn},"")`);
+  assert.match(plate.getCell('T').formula, /^IF\(ISNUMBER\(S\d+\),S\d+\*RATES!\$C\$\d+\*RATES!\$C\$\d+,""\)$/);
   const noScrap = rows.find((r) => r.getCell('C').value === 'P-2');
   assert.equal(noScrap.getCell('S').result, 0);
   assert.equal(noScrap.getCell('T').result, 0);
@@ -63,6 +75,11 @@ async function checkQuotationInputs() {
   }
   const boughtTotal = rows.find((r) => r.getCell('Q').value === 'TOTAL B');
   assert.match(boughtTotal.getCell('U').formula, /^IF\(COUNT\(U\d+:U\d+\)=2,/);
+  const bossRows = rows.filter((r) => r.getCell('C').text === 'B-1');
+  // BOSS is a BOM (made-in-house) part: one BOM row (RM rate present) plus its plasma-cut row, and no bought-out row.
+  assert.equal(bossRows.length, 2);
+  assert.equal(bossRows[0].getCell('L').value, 3);
+  assert.equal(bossRows[0].getCell('Q').result, 71.5);
   const cut = rows.find((r) => r.getCell('C').value === 'P-1' && /4 round holes?/.test(String(r.getCell('D').value)));
   const n = cut.number;
   assert.deepEqual(['F', 'H', 'I'].map((col) => cut.getCell(col).value), [0.07, 3, 2]);
@@ -86,9 +103,10 @@ async function checkQuotationInputs() {
   assert.match(weld.getCell('K').formula, /^IF\(COUNT\(G\d+:J\d+\)=4,/);
   const blast = rows.find((r) => r.getCell('C').value === 'Shot blasting (kg)');
   assert.equal(blast.getCell('M').value, null);
-  assert.equal(blast.getCell('Q').value, 5);
+  assert.equal(blast.getCell('Q').result, 5);
+  assert.match(blast.getCell('Q').formula, /^RATES!\$C\$\d+$/);
   assert.match(blast.getCell('U').formula, /^IF\(ISNUMBER\(M\d+\)/);
-  assert.match(rows.find((r) => /^PART COST/.test(String(r.getCell('B').value))).getCell('U').formula, /^IF\(COUNT\(/);
+  assert.match(rows.find((r) => /^PART COST/.test(r.getCell('B').text)).getCell('U').formula, /^IF\(COUNT\(/);
 
   const edgeNote = [{ process: 'Cutting', evidence: 'PROFILE CUT EDGES TO BE DRESSED' }];
   const review = await RFQ_QUOTE_OUTPUT.build({
