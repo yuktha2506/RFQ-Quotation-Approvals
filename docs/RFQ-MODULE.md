@@ -86,7 +86,9 @@ Every rule is enforced on the server. The screen also hides what a role cannot u
 3. **Sub-part drawings (PDF).** Upload the child-part drawings, as many as you like, in any order.
    Each drawing **updates the same BOM line**. It does not add a new line.
 4. **BOM from Excel (optional).** Use it to load a BOM when there is no main drawing, or to
-   update or extend the drawing BOM.
+   update or extend the drawing BOM. The importer detects the BOM headings and shows the
+   worksheet and header row for review. If the workbook contains several BOM worksheets,
+   choose the worksheet you want to apply from the mapping panel.
 5. **Review.** Every line shows its material and rate, with the source written under the cell.
    Edit any cell to override it.
 6. **Quote.** Set the lot quantity and an optional conversion rate (Rs/kg). Then:
@@ -111,8 +113,13 @@ and finishing callouts as review evidence; a hole count, weld size, or bend angl
 as a process length. An assembly-level measurement is not copied onto each BOM part; assign
 such values per applicable part.
 
-Cutting and welding costs use the existing approved `R_CUT` and `R_WELD` calculations when the
-required measurement is present. A missing process input leaves the corresponding cost cell
+For a matched plate DXF, plasma cutting uses the outside perimeter and the sum of round
+hole diameters, both converted from mm to metres. Cut per piece is their sum and total cut
+is cut per piece times quantity. The quotation multiplies total cut by the effective rate
+in Rs/m, calculated as drawing thickness in mm times the approved `R_CUT` in Rs/m/mm.
+Other contours are flagged for review. An entered or previously extracted total can still
+be used when the breakdown is unavailable. Welding uses the approved `R_WELD` rate.
+A missing process input leaves the corresponding cost cell
 empty and is explained in the line remarks; the export does not write placeholder `N/A` text
 into numeric cells. Inspection uses the `G_INSP` per-set value as supplied by the Base Price
 Master, without an invented weight threshold. Bend and machining lengths are shown for review
@@ -556,7 +563,7 @@ REMARK.
   (last purchase / master) as for drawing lines. *×* deletes a line (with its parts).
 - **Save** stores the RFQ (status In costing) with all edits and added lines; reopen it from the RFQ dashboard.
 - **BOM report:** *Download PDF* opens the report (A4 landscape, header block, totals, Prepared / Checked / Approved)
-  ready to print or save as PDF; *Download Excel* gives the 2A RAW MATERIAL sheet with formulas.
+  ready to print or save as PDF. *Download Excel* gives one row per main drawing on **2 MAIN** and a separate worksheet for each drawing, using the 2A RAW MATERIAL layout with formulas.
 
 ## 3I. Quotation amendments (R00, R01 ...)
 
@@ -613,7 +620,7 @@ RFQ snapshots record the Base Price version and values used when saving. Each qu
 
 ## Customer quotation workbook output
 
-The new **Generate Quotation** workflow collects per-quotation customer, enquiry, validity, project and commercial-term fields, saves them with the RFQ snapshot, and offers a review preview. The layout asset at `templates/quotation-output-reference.xlsx` is sanitized and retains only the formatting for `1 CUSTOMER QUOTE`, `2 MAIN`, and `03 HE17000009647`. The other sample worksheets, customer/item data, source filename, named ranges, formulas, and rate tables are removed from the asset. Generated workbooks are configured to contain exactly those three sheets; the assembly sheet name is derived from the current drawing/part number. Formula results are written as values, and the removed rate-table rows are deleted. Company name, address, GSTIN and signatory are configured once in `js/company-config.js` from the existing company letterhead in the reference workbook; update those values there if company details change.
+The **Generate Quotation** workflow collects customer, enquiry, validity, project and commercial terms, saves them with the RFQ snapshot, and offers a review preview. The layout asset at `templates/quotation-output-reference.xlsx` supplies the formatting for `1 CUSTOMER QUOTE`, `2 MAIN`, and the assembly working sheet. Both summary sheets list each main drawing on its own row, and each drawing has a `03` working sheet. A parent working sheet identifies any separately listed sub-assembly and gives its BOM quantity. The summary counts that sub-assembly on its own row using its full quantity in the set. Company name, address, GSTIN and signatory are configured in `js/company-config.js`.
 
 Final download uses the existing RFQ costing formula and the saved values from the 38-row Base Price Master. It does not require extra names found only in the HAILSTONE reference workbook, nor import those rates. It does not add separate cutting, welding, machining, primer, bending, rolling or fixture calculations that the current RFQ workflow does not support. The quotation preview and `2 MAIN` remarks identify that scope; the existing RFQ engine continues to block lines that lack a usable rate or weight.
 
@@ -626,8 +633,9 @@ Values shown only in the reference workbook remain excluded from the Base Price 
 **How it works now (shared server).**
 1. *Upload all drawings as one ZIP* sends the ZIP in segments of up to 8 MB. Interrupted requests resume from the last saved byte. If automatic retries are exhausted, **Resume upload** continues the transfer while the page is open. The server queues the ZIP after receiving the advertised file size, then unpacks it and analyses the drawings in separate processes. The server adjusts concurrency based on the remaining drawings, file sizes and available memory, then releases the workers when analysis finishes.
 2. Or paste a **SharePoint / OneDrive link** (folder incl. sub-folders, sharing link, or a link to a ZIP) and press **Analyse link**. The server lists the folder through Microsoft Graph, downloads the files (6 at a time, with retry when Microsoft throttles) and analyses them the same way.
-3. For a ZIP with several assemblies, put the main PDFs in **Main Drawing** or in part-number subfolders inside it. For example, `Main Drawing/ASM-100/ASM-100-REV-1.pdf` identifies one main drawing. The workflow lists each main PDF and builds its BOM. A main drawing referenced by another assembly stays nested under its parent BOM quantity. Put shared child files in **Sub Drawing**. Assembly-folder copies take priority for their own BOM, and the child PDF register still shows all uploaded child PDFs. Separately, the workflow reports how many of those PDFs were used in the BOM. A ZIP without an explicit main folder continues to use BOM-based master detection.
+3. For a ZIP with several assemblies, put the main PDFs in **Main Drawing** or in part-number subfolders inside it. For example, `Main Drawing/ASM-100/ASM-100-REV-1.pdf` identifies one main drawing. The workflow lists each main PDF and builds its BOM. A main drawing referenced by another assembly stays nested under its parent BOM quantity. Put shared child files in **Sub Drawing**. Assembly-folder copies take priority for their own BOM. The child PDF register shows all uploaded child PDFs and identifies alternate copies when the BOM uses a different file. A ZIP without an explicit main folder continues to use BOM-based master detection.
 4. The child PDF list, DXF list and BOM tables show 100 rows per page. The child PDF list supports search and status filters. Open **Assign** or **Change** to choose a BOM line for a child drawing.
+   For plate BOM lines, an exact part and revision match can supply length and breadth from a verified closed DXF profile. The BOM dimension inputs show the source. Thickness comes from the PDF, BOM or an explicit DXF thickness annotation. A flat profile by itself cannot establish thickness. Conflicting thicknesses and unverified profiles are shown for review. Opening a previously analysed set after the update refreshes its DXF measurements from the stored files.
 5. Uploading the same ZIP or link again shows *already uploaded*: **Edit** opens the saved lines, **Proceed** reuses the server's analysis (nothing is read again).
 6. *Drawing sets on the server* lists recent sets (Open, Cancel, Try again; Delete for administrators). A set keeps analysing if the page is closed; reopen the page to see it.
 
