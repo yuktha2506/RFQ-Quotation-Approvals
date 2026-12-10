@@ -580,7 +580,18 @@
     function numCell(addr, v) { var cell = ws.getCell(addr); if (v != null) { setValue(cell, v); cell.numFmt = NUMF; } }
     function findings(line, re) { return (line.operationFindings || []).filter(function (f) { return re.test(f.process); }).map(function (f) { return f.evidence; }).filter(Boolean).join(' · '); }
     function qtyOf(line) { return qtyById[line.id] || 1; }
-    var cutLines = bomItems.filter(function (l) { return drawingCore.plasmaCut(l).cutMm != null || findings(l, /cutting/i); });
+    var cutLines = bomItems.filter(function (line) {
+      var cut = drawingCore.plasmaCut(line);
+      if (cut.profile || cut.cutMm != null) return true;
+      var kind = (line.kindLocked && line.kind) || line.type || line.kind;
+      var nonPlate = /^(?:TUBE|SECTION|BAR|ASSY)$/.test(kind);
+      if (!nonPlate && /^DXF\s/i.test(line.plasmaNote || '')) return true;
+      return (line.operationFindings || []).some(function (finding) {
+        if (!/cutting/i.test(finding.process)) return false;
+        var genericEdgeNote = /^PROFILE\s+CUT\s+EDGES\s+TO\s+BE\s+DRESSED/i.test(finding.evidence || '');
+        return !genericEdgeNote || !nonPlate;
+      });
+    });
     var weldLines = bomItems.filter(function (l) { return Number(l.weldLengthMm) > 0 || findings(l, /welding|weld symbol/i); });
     var machineRows = [];
     bomItems.forEach(function (l) {
@@ -596,15 +607,27 @@
       var cutHeader = ws.lastRow;
       setValue(cutHeader.getCell('H'), 'THK (mm)');
       setValue(cutHeader.getCell('K'), 'RATE (Rs/m)');
+      ['E', 'F', 'G', 'J', 'K', 'L'].forEach(function (col) {
+        var column = ws.getColumn(col);
+        column.width = Math.max(column.width || 0, 14);
+      });
       var cutRows = [], cutSum = 0, rCut = rateOf('R_CUT'), cutFormat = '0.000###';
       cutLines.forEach(function (line, i) {
         var cut = drawingCore.plasmaCut(line), profile = cut.profile, q = qtyOf(line);
         var perPc = cut.cutMm == null ? null : cut.cutMm / 1000, thk = plateBlank(line).thk;
-        var outer = profile ? profile.outerMm / 1000 : null, holes = profile ? profile.holesMm / 1000 : null;
-        var evidence = profile ? 'DXF: ' + profile.holeCount + ' round hole(s)' :
-          (findings(line, /cutting/i) || (perPc != null ? 'Recorded cut length; outer and holes not itemized' : 'Verify outer perimeter and hole diameters'));
-        if (profile && profile.unresolvedCount) evidence += '; review ' + profile.unresolvedCount + ' other contour(s)';
+        var outer = profile ? profile.outerMm / 1000 : null;
+        var holes = profile && !profile.unresolvedCount ? profile.holesMm / 1000 : null;
+        var source = profile && profile.sourceType === 'PDF' ? 'PDF flat profile, p. ' + profile.page : 'DXF';
+        var evidence = profile ? source + ': ' + profile.holeCount + ' round hole(s)' + (profile.otherCount ? ' + ' + profile.otherCount + ' slot/other cut-out(s) by equivalent diameter' : '') :
+          (perPc != null ? 'Recorded cut length; outer and holes not itemized' : (line.plasmaNote || 'No DXF profile for this part'));
+        if (profile && profile.unresolvedCount) evidence += '. Verify ' + profile.unresolvedCount + ' unresolved contour(s) and enter HOLES.';
+        else if (perPc == null) evidence = evidence.replace(/\.$/, '') + '. Enter verified OUTER and HOLES (0 if none).';
+        if (!thk) evidence += ' Enter THK to calculate cost.';
         var r = addTemplateRow(96, { 2:i + 1, 3:String(line.partNo || ''), 4:evidence, 5:outer, 6:holes, 8:thk, 9:q });
+        var cutRow = ws.getRow(r), evidenceCell = cutRow.getCell('D');
+        evidenceCell.alignment = Object.assign({}, evidenceCell.alignment, { wrapText: true });
+        var textWidth = Math.floor(ws.getColumn('D').width * 0.8);
+        cutRow.height = Math.max(cutRow.height || 15, 15 * Math.ceil(evidence.length / textWidth) + 4);
         var length = perPc == null ? undefined : perPc * q;
         var rate = thk && rCut != null ? thk * rCut : undefined;
         var cost = length != null && rate != null ? length * rate : undefined;
@@ -613,7 +636,11 @@
         fx('J' + r, 'IF(COUNT(G' + r + ',I' + r + ')=2,G' + r + '*I' + r + ',"")', length);
         if (rCut != null) fx('K' + r, 'IF(AND(ISNUMBER(H' + r + '),H' + r + '>0),H' + r + '*' + rCut + ',"")', rate);
         fx('L' + r, 'IF(COUNT(J' + r + ':K' + r + ')=2,J' + r + '*K' + r + ',"")', cost);
-        ['E', 'F', 'G', 'J'].forEach(function (col) { ws.getCell(col + r).numFmt = cutFormat; });
+        ['E', 'F', 'G', 'J', 'K', 'L'].forEach(function (col) {
+          var cell = ws.getCell(col + r);
+          if (col !== 'K' && col !== 'L') cell.numFmt = cutFormat;
+          cell.alignment = Object.assign({}, cell.alignment, { wrapText: false, shrinkToFit: true });
+        });
         cutRows.push(r);
         if (cost == null) cutComplete = false;
         else cutSum += cost;
@@ -973,5 +1000,5 @@
     return r;
   }
   function buildForScreen(input) { return build(screenInput(input)); }
-  window.RFQ_QUOTE_OUTPUT = { diagnose: diagnoseForScreen, summarizeAssembly: summarizeAssembly, calculateRmWeight: calculateRmWeight, calculateRmRate: calculateRmRate, build: buildForScreen, quoteDrawingRef: quoteDrawingRef, quoteDescription: quoteDescription, quoteGrade: quoteGrade, requiredParameters: REQUIRED.slice(), conflicts: CONFLICTS.slice() };
+  window.RFQ_QUOTE_OUTPUT = { plasmaThickness: function (line) { return plateBlank(line || {}).thk; }, diagnose: diagnoseForScreen, summarizeAssembly: summarizeAssembly, calculateRmWeight: calculateRmWeight, calculateRmRate: calculateRmRate, build: buildForScreen, quoteDrawingRef: quoteDrawingRef, quoteDescription: quoteDescription, quoteGrade: quoteGrade, requiredParameters: REQUIRED.slice(), conflicts: CONFLICTS.slice() };
 })();
