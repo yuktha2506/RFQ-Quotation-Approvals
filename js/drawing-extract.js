@@ -105,7 +105,7 @@
       // The independently printed steel mass verifies the CAD units and that
       // the page shows the whole part at the expected size.
       var mass = outline.areaMm2 * detail.thk * 7.85e-6;
-      if (Math.abs(mass - detail.weight) > Math.max(0.055, detail.weight * 0.15)) return null;
+      if (!Number.isFinite(mass) || mass <= 0 || Math.abs(mass - detail.weight) > Math.max(0.055, detail.weight * 0.15)) return null;
       return Object.assign({ sourceType: 'PDF', page: 2 }, outline.cutProfile);
     } finally { page.cleanup(); }
   }
@@ -239,7 +239,7 @@
     }) ? diameter : 0;
   }
   // A circle drawn as a spline / many short chords: constant radius about the centroid and the area of a disc.
-  function polygonDiameter(points, perimeter, tolerance) {
+  function polygonDiameter(points, profile, tolerance) {
     var n = points.length; if (n < 8) return 0;
     var area = 0, cx = 0, cy = 0;
     for (var i = 0; i < n; i++) {
@@ -251,7 +251,9 @@
     var radii = points.map(function (p) { return Math.hypot(p[0] - cx, p[1] - cy); });
     var mean = radii.reduce(function (t, r) { return t + r; }, 0) / n;
     var spread = Math.max.apply(null, radii) - Math.min.apply(null, radii);
-    return mean > 0 && spread <= Math.max(tolerance * 2, mean * 0.01) && Math.abs(Math.abs(area) - Math.PI * mean * mean) <= Math.PI * mean * mean * 0.03 ? mean * 2 : 0;
+    if (!(mean > 0) || spread > Math.max(tolerance * 2, mean * 0.01) ||
+        Math.abs(Math.abs(area) - Math.PI * mean * mean) > Math.PI * mean * mean * 0.03) return 0;
+    return ((profile.x[1] - profile.x[0]) + (profile.y[1] - profile.y[0])) / 2;
   }
   function profileSize(geometry, axisCircles, scale, gapMm, axisEdges) {
     var tolerance = (gapMm || 0.05) / scale, nodes = new Map(), cells = new Map(), seen = new Set(), profiles = [], next = 0;
@@ -271,7 +273,7 @@
     var drawn = new Set(), round = function (v) { return Math.round(v / tolerance); };
     var edges = geometry.concat(axisEdges || []).filter(function (edge) {
       if (!edge.start.concat(edge.end).every(Number.isFinite)) return false;
-      if (!edge.arc && Math.hypot(edge.start[0] - edge.end[0], edge.start[1] - edge.end[1]) < 1e-9) return false;
+      if (!edge.arc && Math.hypot(edge.start[0] - edge.end[0], edge.start[1] - edge.end[1]) <= tolerance) return false;
       var id = edge.arc
         ? ['A', round(edge.arc.center[0]), round(edge.arc.center[1]), round(edge.arc.radius), Math.round(edge.arc.angle * 1e4), Math.round(edge.arc.sweep * 1e4)].join(',')
         : ['L'].concat([[round(edge.start[0]), round(edge.start[1])], [round(edge.end[0]), round(edge.end[1])]].sort().map(String)).join(',');
@@ -390,7 +392,7 @@
         var depth = inner.filter(function (other) { return other !== entry && other.item.area > item.area && insideOutline(entry.probe, other.trace.segments); }).length;
         netArea += depth % 2 ? entry.trace.area : -entry.trace.area;
         if (depth % 2) return;
-        var diameter = circularDiameter(item, tolerance) || polygonDiameter(entry.pts, entry.trace.length, tolerance);
+        var diameter = circularDiameter(item, tolerance) || polygonDiameter(entry.pts, item, tolerance);
         if (diameter) { holes += diameter; holeCount++; }
         else if (entry.trace.length > 0) { holes += entry.trace.length / Math.PI; otherCount++; }   // slot / square cut-out: equivalent diameter
       });
