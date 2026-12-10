@@ -33,6 +33,7 @@ const { pipeline } = require('stream/promises');
 const { Readable, Transform } = require('stream');
 const { fork } = require('child_process');
 const DRAWSET_LAYOUT = require('./js/drawset-layout');
+const MEASUREMENT_VERSION = 2;
 
 module.exports = function drawsets(opts) {
   const { ROOT, DATA_DIR, sendJson, audit } = opts;
@@ -76,7 +77,7 @@ module.exports = function drawsets(opts) {
   function summary(j) {
     if (!j) return null;
     const out = {};
-    ['id', 'source', 'name', 'url', 'state', 'phase', 'at', 'by', 'byName', 'startedAt', 'finishedAt', 'total', 'done', 'failed', 'counts', 'bytes', 'uploadSize', 'downloaded', 'error', 'master', 'masterName', 'layoutVersion', 'mainCount', 'childCount', 'existingId', 'hash', 'setHash', 'note'].forEach((k) => { if (j[k] !== undefined) out[k] = j[k]; });
+    ['id', 'source', 'name', 'url', 'state', 'phase', 'at', 'by', 'byName', 'startedAt', 'finishedAt', 'total', 'done', 'failed', 'counts', 'bytes', 'uploadSize', 'downloaded', 'error', 'master', 'masterName', 'layoutVersion', 'measurementVersion', 'mainCount', 'childCount', 'existingId', 'hash', 'setHash', 'note'].forEach((k) => { if (j[k] !== undefined) out[k] = j[k]; });
     if (j.source === 'zip') out.canRerun = canRerunZip(j);
     return out;
   }
@@ -398,7 +399,7 @@ module.exports = function drawsets(opts) {
     }
     if (cancelled(j)) return;
     indexJob(j, manifest);
-    j.state = 'done'; j.phase = ''; j.finishedAt = nowIso(); saveJob(j, true);
+    j.state = 'done'; j.phase = ''; j.measurementVersion = MEASUREMENT_VERSION; j.finishedAt = nowIso(); saveJob(j, true);
     audit(j.by, [{ table: 'drawsets', op: 'analysed', id: j.id, key: j.name + ' · ' + manifest.length + ' files · ' + j.failed + ' failed' }]);
   }
   async function collectZip(j, zipFile, filesDir) {
@@ -566,7 +567,7 @@ module.exports = function drawsets(opts) {
   function dupCheck(j) {
     const prev = index.sources[j.setHash || j.hash];
     const pj = prev && jobs.get(prev);
-    if (pj && j.source === 'zip' && !pj.layoutVersion) return false;
+    if (pj && j.source === 'zip' && (!pj.layoutVersion || (pj.counts?.dxf && (Number(pj.measurementVersion) || 0) < MEASUREMENT_VERSION))) return false;
     if (pj && pj.id !== j.id && pj.state === 'done' && !j.force) {
       j.state = 'duplicate'; j.existingId = pj.id; j.finishedAt = nowIso(); saveJob(j, true);
       // the earlier set already holds these files; keep only job.json so the browser can read the answer
@@ -832,8 +833,8 @@ module.exports = function drawsets(opts) {
         return sendJson(res, 200, { tenantId: next.tenantId, clientId: next.clientId, secretSet: !!next.clientSecret, allowedHosts: next.allowedHosts });
       }
     }
-    return sendJson(res, 404, { error: 'Unknown drawing-set request' });
+    return sendJson(res, 404, { error: 'Unknown drawing-set request', code: 'DRAWSET_UNKNOWN_OPERATION' });
   }
   init();
-  return { handle, workers: WORKERS };
+  return { handle, workers: WORKERS, protocol: 3 };
 };
