@@ -2,8 +2,10 @@
 (function () {
   'use strict';
   var state = { rows: [], values: {}, version: 0, ready: null };
+  var pendingSave = null;
   function keyOf(r) { return r.parameterName || r.key; }
   function setRows(rows, version) {
+    if (state.rows.length && Number(version) <= state.version) return;
     state.rows.splice(0, state.rows.length);
     Object.keys(state.values).forEach(function (k) { delete state.values[k]; });
     (rows || []).forEach(function (r) {
@@ -15,7 +17,8 @@
     document.dispatchEvent(new CustomEvent('base-price-loaded'));
   }
   async function load() {
-    var response = await fetch('api/base-price?_=' + Date.now(), { credentials: 'same-origin', cache: 'no-store', headers: { 'Cache-Control': 'no-cache' } });
+    if (pendingSave) await pendingSave;
+    var response = await fetch('api/base-price', { credentials: 'same-origin', cache: 'no-store' });
     var body = await response.json();
     if (!response.ok) throw Error(body.error || 'Base Price Master could not be loaded.');
     var keys = new Set((body.rows || []).map(keyOf));
@@ -39,12 +42,18 @@
     row.rmRate = Number.isFinite(basic) && Number.isFinite(vehicle) ? basic + vehicle : null;
     return row;
   }
-  async function update(updates, reason) {
-    var response = await fetch('api/base-price', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ updates: updates, reason: reason }) });
+  async function saveRates(updates, reason) {
+    var bodyText = JSON.stringify({ updates: updates, reason: reason });
+    var response = await fetch('api/base-price', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: bodyText });
     var body = await response.json();
     if (!response.ok) throw Error(body.error || 'Base Price Master update failed.');
     setRows(body.rows, body.version); document.dispatchEvent(new CustomEvent('base-price-updated', { detail: { version: body.version } }));
     return body;
+  }
+  function update(updates, reason) {
+    var save = pendingSave ? pendingSave.catch(function () {}).then(function () { return saveRates(updates, reason); }) : saveRates(updates, reason);
+    pendingSave = save;
+    return save.finally(function () { if (pendingSave === save) pendingSave = null; });
   }
   async function history(parameterName) {
     var response = await fetch('api/base-price/history?parameterName=' + encodeURIComponent(parameterName || ''), { credentials: 'same-origin', cache: 'no-store' });
