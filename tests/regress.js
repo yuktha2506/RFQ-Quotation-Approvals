@@ -110,6 +110,7 @@ ok(Q.quoteDescription(l, meta) === 'STIFFENER PLATE', 'title fallback');
 // root drawing line with no part number
 l = L({ partNo: '', desc: '' }); ok(Q.quoteDescription(l, meta) === 'MOUNTING FRAME ASSY' && Q.quoteDrawingRef(l, meta) === 'ACM-100-00', 'root');
 
+/* ---- quote grade ---- */
 ok(Q.quoteGrade({ gradeSrc: 'user', grade: 'S355J2', pdfGrade: 'IS 2062 E250' }) === 'S355J2', 'user grade wins');
 ok(Q.quoteGrade({ gradeSrc: 'excel', grade: 'SS 304', pdfGrade: '' }) === 'SS 304', 'excel grade for non-pdf line');
 ok(Q.quoteGrade({ gradeSrc: 'suggested', grade: 'IS 2062 E250 A', pdfGrade: '' }) === 'IS 2062 E250 A', 'recognized grade value is retained');
