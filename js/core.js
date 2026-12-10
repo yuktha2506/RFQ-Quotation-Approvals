@@ -2,6 +2,45 @@
 const CORE = (() => {
   const DENS = 7.85; // g/cc, mild steel (IS 2062)
   const num = (v) => { const n = parseFloat(v); return isFinite(n) ? n : 0; };
+  const dimensionText = (v) => String(v || '').toUpperCase().replace(/[\u00D7\u2715\uFF0A*]/g, 'X');
+  const PURCHASED_HOSE = /\b(?:HOSE\s*CLAMPS?|(?:RUBBER(?:\s+GAS)?|GAS|PU|POLYURETHANE)\s+HOSES?)\b/;
+  const STANDARD_FASTENER = /\b(?:HEX(?:AGON(?:AL)?)?(?:\s*HEAD)?\s*(?:(?:CAP|SET)\s*)?(?:BOLTS?|NUTS?|SCREWS?)|SOCKET\s*HEAD\s*(?:COUNTER\s*SUNK\s*)?(?:(?:CAP|SET)\s*)?(?:BOLTS?|SCREWS?)|(?:CAP|SET|COUNTER\s*SUNK)\s*SCREWS?)\b/;
+  const FABRICATED_FEATURE = /\b(?:BRACKETS?|MOUNTS?|MOUNTING|PLATES?|PLT|SUPPORTS?|HOLDERS?|HOUSINGS?|HOLES?|CUTOUTS?|TAPPED)\b/;
+  function isBoughtOutDrawingPart(line) {
+    const child = line.subDrg || {};
+    const isSp2Number = [line.partNo, child.drgNo].some((number) =>
+      /^10[. _-]26[. _-]0063(?:[ _-]+REV[ _-]*[A-Z0-9]+)?$/i.test(String(number || '').trim()));
+    return isSp2Number || [line.desc, line.description, line.pdfDescription, child.title].some((description) => {
+      const text = dimensionText(description).trim().replace(/[-_\u2010-\u2015\s]+/g, ' ');
+      return /^BOSS(?:ES)?$/.test(text) ||
+        /\bSP\s*2\s+WELD\s+PLATE\b/.test(text) ||
+        (/\bWELD\s+PLATE\b/.test(text) && /\bTHREADED\s+BOSS(?:ES)?\b/.test(text)) ||
+        (!FABRICATED_FEATURE.test(text) && (PURCHASED_HOSE.test(text) || STANDARD_FASTENER.test(text)));
+    });
+  }
+  const RECTANGULAR_TUBE = /\b(?:SHS|RHS|S(?:Q\.?|QR|QUARE)\s*(?:TUBE|PIPE|HOLLOW(?:\s+SECTION)?)|RECT(?:ANGULAR)?\s*(?:TUBE|PIPE|HOLLOW(?:\s+SECTION)?))\b/;
+
+  function rectangularTube(line) {
+    const desc = dimensionText(line.desc);
+    const size = dimensionText(line.size || line.stock);
+    const isRectangular = RECTANGULAR_TUBE.test(desc) || RECTANGULAR_TUBE.test(size);
+    if (!isRectangular && line.kind !== 'TUBE' && line.type !== 'TUBE') return null;
+    const text = desc + ' ' + size;
+    const spec = text.match(/(?:^|[^A-Z0-9.])(\d+(?:\.\d+)?)\s*X\s*(\d+(?:\.\d+)?)\s*X\s*(\d+(?:\.\d+)?)(?![\d.])/);
+    if (!spec && !isRectangular) return null;
+    const a = Number(line.l) || (spec && Number(spec[1]));
+    const b = Number(line.b) || (spec && Number(spec[2]));
+    const thk = Number(line.thk) || (spec && Number(spec[3]));
+    if (!(a > 0 && b > 0 && thk > 0 && thk * 2 < Math.min(a, b))) return null;
+    const labelledLength = text.match(/(\d+(?:\.\d+)?)\s*(?:MM\s*)?(?:LG|LONG|LENGTH|LEN)\b/) || text.match(/\bL(?:ENGTH)?\s*[:=]\s*(\d+(?:\.\d+)?)/);
+    const fourth = spec && text.slice(spec.index + spec[0].length).match(/^\s*(?:MM\s*)?(?:THK\.?\s*)?X\s*(\d+(?:\.\d+)?)/);
+    return { a, b, thk, length: Number(line.tubeLg) || Number((labelledLength || fourth || [])[1]) || null };
+  }
+
+  function rectangularTubeWeight(tube, ca) {
+    if (!tube || !(tube.length > 0) || !Number.isFinite(ca) || ca < 0) return null;
+    return (2 * tube.a + 2 * tube.b - 4 * tube.thk) * (tube.length + ca) * tube.thk * DENS / 1e6;
+  }
 
   /* ---------- text -> lines ---------- */
   function linesFromItems(items, tol) {
@@ -23,7 +62,7 @@ const CORE = (() => {
   /* ---------- classification ---------- */
   function classify(desc, partNo) {
     const d = (desc || '').toUpperCase();
-    if (/\b(PIPE|TUBE|RHS|SHS|CHS|ERW)\b|\bNB\b/.test(d)) return 'TUBE';
+    if (RECTANGULAR_TUBE.test(d) || /\b(PIPE|TUBE|CHS|ERW)\b|\bNB\b/.test(d)) return 'TUBE';
     if (/\b(ISMC|ISMB|ISA|ISLB|ISWB|ANGLE|CHANNEL|BEAM|I-?BEAM|FLAT|ROUND|BAR|ROD)\b/.test(d)) return 'SECTION';
     if (/\b(PLT|PLATE|SHEET|SHT|CHEQ)/.test(d) || /PLT|PLATE/i.test(partNo || '')) return 'PLATE';
     return 'OTHER';
@@ -77,7 +116,9 @@ const CORE = (() => {
       const dm = plateDims(raw.desc);
       if (dm) { row.thk = dm.thk; row.l = dm.l; row.b = dm.b; }
     } else if (type === 'TUBE' || type === 'SECTION') {
-      row.tubeLg = sectionLength(raw.desc);
+      const tube = rectangularTube(row);
+      if (tube) Object.assign(row, { l: tube.a, b: tube.b, thk: tube.thk, tubeLg: tube.length });
+      else row.tubeLg = sectionLength(raw.desc);
     }
     return row;
   }
@@ -172,7 +213,9 @@ const CORE = (() => {
       const scrapRate = r.scrapRate == null ? p.scrapRate : r.scrapRate;
       const scrapRecovery = r.scrapRecovery == null ? (p.scrapRecovery == null ? 1 : p.scrapRecovery) : r.scrapRecovery;
       let rm;
-      if (r.type === 'PLATE') rm = (r.l + ca) * (r.b + ca) * r.thk * DENS / 1e6;
+      const tubeWt = rectangularTubeWeight(rectangularTube(r), Number(ca));
+      if (tubeWt != null) rm = tubeWt;
+      else if (r.type === 'PLATE') rm = (r.l + ca) * (r.b + ca) * r.thk * DENS / 1e6;
       else if (r.type === 'TUBE' || r.type === 'SECTION') rm = r.tubeLg > 0 ? drg * (r.tubeLg + ca) / r.tubeLg : drg;
       else rm = drg;
       const totDrg = drg * r.qty;
@@ -358,6 +401,16 @@ const CORE = (() => {
     return wb;
   }
 
-  return { DENS, calc, parseDrawing, buildRow, buildWorkbook, linesFromItems, rowWt, HEAD };
+  function plasmaCut(line) {
+    const profile = line.plasmaProfile;
+    if (profile && (line.operationSources || {}).cutLengthMm !== 'manual' &&
+        Number.isFinite(profile.outerMm) && profile.outerMm > 0 &&
+        Number.isFinite(profile.holesMm) && profile.holesMm >= 0) {
+      return { cutMm: profile.outerMm + profile.holesMm, profile };
+    }
+    const length = Number(line.cutLengthMm);
+    return { cutMm: Number.isFinite(length) && length > 0 ? length : null, profile: null };
+  }
+  return { DENS, calc, parseDrawing, buildRow, buildWorkbook, linesFromItems, rowWt, HEAD, dimensionText, rectangularTube, rectangularTubeWeight, isBoughtOutDrawingPart, plasmaCut };
 })();
 if (typeof module !== 'undefined') module.exports = CORE;
