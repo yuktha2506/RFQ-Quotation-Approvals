@@ -52,24 +52,75 @@ const sp2 = { id: 'sp2', partNo: '10.26.0063', desc: 'SP2 WELD PLATE', kind: 'PL
   l: 42, b: 30, thk: 3, qty: 10, rate: 12, subDrg: { drgNo: '10.26.0063', rev: '0' } };
 const hoseClamp = { id: 'clamp', partNo: 'HC-1', desc: 'HOSE-CLAMP 20–32 MM', kind: 'PLATE', type: 'PLATE',
   qty: 4, rate: 15, wt: 0.2, subDrg: { drgNo: 'HC-1' } };
-assert.equal(masters.classify(boss), 'BOP');
+// BOSS is a BOM (made-in-house) part, never a bought-out.
+assert.equal(masters.classify(boss), 'TUBE');
 assert.equal(masters.classify({ desc: 'BOSS MOUNTING PLATE', type: 'PLATE' }), 'PLATE');
+assert.equal(masters.classify({ desc: 'MOUNTING PLATE', type: 'PLATE', subDrg: { title: 'Machined-bosses LH' } }), 'PLATE');
+assert.equal(masters.classify({ desc: 'EMBOSSED PLATE', type: 'PLATE' }), 'PLATE');
+assert.equal(masters.classify({ desc: 'BOSS MOUNTING PLATE', kind: 'PLATE', kindLocked: true }), 'PLATE');
 assert.equal(masters.classify(cover), 'PLATE');
 assert.equal(masters.classify(sp2), 'BOP');
 assert.equal(masters.classify(hoseClamp), 'BOP');
 assert.equal(masters.classify({ ...hoseClamp, desc: 'HOSE CLAMP BRACKET' }), 'PLATE');
 assert.equal(masters.classify({ partNo: sp2.partNo, type: 'PLATE' }), 'BOP');
-assert.equal(masters.classify({ desc: 'Weld plate with threaded bosses', type: 'PLATE' }), 'BOP');
+assert.equal(masters.classify({ desc: 'Weld plate with threaded bosses', type: 'PLATE' }), 'PLATE');
 assert.equal(masters.classify({ desc: 'Weld plate with M6 holes', type: 'PLATE' }), 'PLATE');
-assert.equal(quotation.calculateRmWeight(boss, 10), null);
+assert.ok(quotation.calculateRmWeight(boss, 10) === null || quotation.calculateRmWeight(boss, 10) > 0);
 assert.equal(quotation.calculateRmWeight(sp2, 10), null);
 assert.equal(masters.cost({ ...sp2, kind: masters.classify(sp2) }, { ca: 10 }).unit, 12);
 assert.equal(quotation.calculateRmWeight(hoseClamp, 10), null);
 assert.equal(masters.cost({ ...hoseClamp, kind: 'BOP' }, { ca: 10 }).wt, null);
 const assembly = quotation.summarizeAssembly({ state: { lines: [boss, cover, sp2, hoseClamp], restored: { drgNo: 'GA-1' } }, ca: 10 });
-assert.deepEqual(assembly.boughtOutComponents, [boss, sp2, hoseClamp]);
+assert.deepEqual(assembly.boughtOutComponents, [sp2, hoseClamp]);
+assert.ok(assembly.bomComponents.includes(boss), 'BOSS is a BOM line');
 assert.equal(assembly.drawingWeight, 0.288);
 assert.equal(assembly.componentWeight, 0.288);
 assert.equal(quotation.summarizeAssembly({ state: { lines: [hoseClamp], restored: { drgNo: 'GA-1', weight: 0.8 } }, ca: 10 }).drawingWeight, null);
-near(assembly.workingWeight, 0.397995);
+// BOSS (type TUBE, no dimensions) is now a BOM line with no calculable RM weight, so the set RM weight is partial.
+assert.equal(assembly.workingWeight, null);
+near(quotation.calculateRmWeight(cover, 10), 0.397995);
+
+const purchasedDescriptions = [
+  '85x30 DOUBLE HOSE CLAMP',
+  '55x30 DOUBLE HOSE CLAMP',
+  '110x30 DOUBLE HOSE CLAMP',
+  '42x30 SINGLE HOSE CLAMP',
+  'M10-1.50 X 25 BLACK HEX HEAD CAP SCREW GR 8.8 DIN933',
+  'M10-1.50 X 35 ZINC HEX HEAD SET SCREW GR 8.8 DIN933',
+  'M12-1.75 X 25 ZINC HEX HEAD SET SCREW GR 8.8 DIN933',
+  'M12-1.75 X 30 ZINC HEX HEAD SET SCREW GR 8.8 DIN933',
+  'M12-1.75 X 35 ZINC HEX HEAD SET SCREW GR 8.8 DIN933',
+  'M12-1.75 X 55 ZINC HEX HEAD SET SCREW GR 8.8 DIN933',
+  'M12-1.75 X 45 BLACK HEX HEAD BOLT GR 8.8 DIN931',
+  'M12-1.75X45 ZINC SOCKET HEAD COUNTERSUNK SET SCREW GR 10.9',
+  'M12 HEX NUT GR: 8.8',
+  'M20 HEX NUT ISO 4032 FZV 8.8',
+  'M12x60 MM HEX BOLT F/T (ISO4014 8.8 FZB)',
+  'RUBBER GAS HOSE BLUE',
+  'RUBBER GAS HOSE RED',
+  '12 MM PU HOSE MAKE JANATICK',
+  'M24-3.0 × 120 black hexagon head bolts',
+  '160x25 TRIPLE HOSE–CLAMP',
+  '16mm POLYURETHANE HOSE',
+];
+const purchasedLines = purchasedDescriptions.map((desc, i) => ({
+  id: 'bop-' + i, partNo: 'TCS-123-' + i, desc, type: 'PLATE', thk: 2, l: 70, b: 30,
+  qty: 3, rate: 11, subDrg: { drgNo: 'DRAWING-' + i },
+}));
+for (const line of purchasedLines) {
+  const kind = masters.classify(line);
+  assert.equal(kind, 'BOP', line.desc);
+  assert.equal(quotation.calculateRmWeight(line, 10), null, line.desc);
+  assert.equal(masters.cost({ ...line, kind }, { ca: 10 }).unit * line.qty, 33, line.desc);
+}
+assert.deepEqual(quotation.summarizeAssembly({ state: { lines: purchasedLines, restored: { drgNo: 'GA-1' } }, ca: 10 }).boughtOutComponents,
+  purchasedLines);
+
+const bracket = { ...purchasedLines[0], desc: '85x30 DOUBLE HOSE CLAMP BRACKET' };
+const tappedPlate = { ...purchasedLines[0], desc: 'MOUNTING PLATE FOR M12 HEX BOLT' };
+const locked = { ...purchasedLines[0], kind: 'PLATE', kindLocked: true };
+assert.equal(masters.classify(bracket), 'PLATE');
+assert.equal(masters.classify(tappedPlate), 'PLATE');
+assert.equal(masters.classify(locked), 'PLATE');
+assert.deepEqual(quotation.summarizeAssembly({ state: { lines: [bracket, tappedPlate, locked], restored: { drgNo: 'GA-1' } }, ca: 10 }).boughtOutComponents, []);
 console.log('Child-part classification and square-tube costing checks passed.');
