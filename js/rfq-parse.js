@@ -320,6 +320,8 @@ const RFQ_PARSE = (() => {
     if (m) return { kind: 'PLATE', thk: num(m[1]), code: m[0].replace(/^[^0-9]/, '').trim() };
     m = t.match(/(?:^|[^A-Z0-9.])(\d+(?:\.\d+)?)\s*X\s*(\d+(?:\.\d+)?)(?:\s*X\s*(\d+(?:\.\d+)?))?\s*_\s*(HFS|CFS|ERW|SHS|RHS|CHS|SMLS|SEAMLESS|PIPE|TUBE)\b/);
     if (m) { const n = [m[1], m[2], m[3]].filter((x) => x != null).map(num); return { kind: 'TUBE', thk: n[n.length - 1], section: n.slice(0, -1), round: n.length === 2, code: m[0].replace(/^[^0-9]/, '').trim() }; }
+    m = t.match(/(?:^|[^A-Z0-9.])(\d+(?:\.\d+)?)\s*X\s*(\d+(?:\.\d+)?)\s*X\s*(\d+(?:\.\d+)?)\s*[_ ]\s*BOX\b/);
+    if (m) return { kind: 'TUBE', thk: num(m[3]), section: [num(m[1]), num(m[2])], round: false, code: m.slice(1, 4).join('X') + '_BOX' };
     m = t.match(/\bT[- ]?(\d+(?:\.\d+)?)\s*MM\b/);
     if (m) return { kind: '', thk: num(m[1]), code: m[0] };
     return null;
