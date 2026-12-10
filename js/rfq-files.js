@@ -1,9 +1,3 @@
-/* RFQ_FILES: drawing files for the RFQ screen.
-   - readZip(file): the PDFs inside a .zip (stored or deflated entries; folders inside the zip are allowed).
-   - sha256(buffer): fingerprint used to recognise a PDF / ZIP that was uploaded before.
-   - store(file, rec): keeps the original file on the server (the existing /api/attach store) and returns its id.
-   - view(ref): opens a drawing in a new browser tab, from memory or from the server copy.
-   No library needed: unzipping uses the browser's own DecompressionStream. */
 var RFQ_FILES = (function () {
   'use strict';
 
