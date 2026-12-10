@@ -12,9 +12,8 @@ const CORE = (() => {
       /^10[. _-]26[. _-]0063(?:[ _-]+REV[ _-]*[A-Z0-9]+)?$/i.test(String(number || '').trim()));
     return isSp2Number || [line.desc, line.description, line.pdfDescription, child.title].some((description) => {
       const text = dimensionText(description).trim().replace(/[-_\u2010-\u2015\s]+/g, ' ');
-      return /^BOSS(?:ES)?$/.test(text) ||
-        /\bSP\s*2\s+WELD\s+PLATE\b/.test(text) ||
-        (/\bWELD\s+PLATE\b/.test(text) && /\bTHREADED\s+BOSS(?:ES)?\b/.test(text)) ||
+      // BOSS / BOSSES are BOM (made-in-house) parts, not bought-outs.
+      return /\bSP\s*2\s+WELD\s+PLATE\b/.test(text) ||
         (!FABRICATED_FEATURE.test(text) && (PURCHASED_HOSE.test(text) || STANDARD_FASTENER.test(text)));
     });
   }
