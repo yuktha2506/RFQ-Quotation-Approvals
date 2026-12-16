@@ -10,6 +10,16 @@ change it immediately). Full guide: `docs\RFQ-MODULE.md`.
 sign-in. On the IIS server, install Node.js LTS plus the IIS add-ons URL Rewrite and Application Request
 Routing, then **double-click `SETUP-SECURE.bat`** in the site folder (click Yes for administrator rights).
 
+## Update 2026-12-16
+
+- **2 MAIN is filled from each drawing's working sheet.** For every drawing row, the raw-material blocks (plate, square tube,
+  rectangular tube, rod / bar: RM weight, price / kg, total cost) are formulas that read that drawing's own `03 <drawing no.>`
+  sheet, per 1 assembly. The sheet has a new column W, `MAIN CATEGORY`, that says which block each BOM row belongs to. Also
+  filled from the same sheet: scrap value (J), total RM weight (W), net RM cost (X), cutting (Y), welding (Z), machining (AA),
+  shot blast + paint (AB), bought-out (AI), per part cost (AJ), the weld reference (AS) and a live remark (AR). A block stays
+  blank until every row feeding it has a value; the remark says how many parts are still pending. Mark-ups, price and the
+  "G. other process" columns are not on the sheets and stay blank. Test: `node tests/main-costs.js`.
+
 ## Update 2026-12-10
 
 - **BOSS is a BOM part.** Parts described as BOSS / BOSSES are now treated as made-in-house BOM items (raw material,
