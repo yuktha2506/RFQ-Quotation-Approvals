@@ -145,7 +145,7 @@
     if (!line.desc && d.title) { line.desc = d.title; upd.add('desc'); }
     if (!childrenHandled && d.children && d.children.length) {
       removeLines(S.lines.filter(function (c) { return c.parentId === line.id && c.fromTag === tag; }));
-      var kids = d.children.map(function (r) { return fromRow(r, { parentId: line.id, level: line.level + 1, src: 'sub-bom', fromTag: tag, subOf: srcName }); });
+      var kids = d.children.filter(function (r) { return !P.isSkeleton(r); }).map(function (r) { return fromRow(r, { parentId: line.id, level: line.level + 1, src: 'sub-bom', fromTag: tag, subOf: srcName }); });
       insertAfterBranch(line, kids);
       if (!line.kindLocked) line.kind = 'ASSY';
     }
@@ -362,7 +362,7 @@
   // Every uploaded drawing (PDF, or ZIP of PDFs) is fingerprinted (SHA-256). The file is kept on the server and its
   // BOM lines are kept in RFQ format (same shape as a saved RFQ snapshot) in the 'uploads' table, so uploading the
   // same file again offers Edit (open the saved data) or Proceed (read the file again).
-  var BRANCHES = ['UNIT 1', 'UNIT 2', 'UNIT 3', 'UNIT 4', 'ADDITIVE MFG'];
+  var BRANCHES = ['UNIT 1', 'UNIT 2', 'UNIT 2A', 'UNIT 3', 'UNIT 4', 'ADDITIVE MFG'];
   function nowIso() { return new Date().toISOString(); }
   function isPdfName(n) { return /\.pdf$/i.test(String(n || '')); }
   function baseName(n) { return String(n || '').replace(/\.[^.]+$/, ''); }
@@ -1002,7 +1002,7 @@
   }
   function fillBranches(sel, value) { sel.innerHTML = '<option value="">Choose branch…</option>' + branchList().map(function (b) { return '<option' + (b === value ? ' selected' : '') + '>' + esc(b) + '</option>'; }).join(''); if (value && sel.value !== value) { sel.insertAdjacentHTML('beforeend', '<option selected>' + esc(value) + '</option>'); } }
   function finYearOf(d) { var y = d.getFullYear(), s0 = d.getMonth() >= 3 ? y : y - 1; return s0 + '-' + String((s0 + 1) % 100).padStart(2, '0'); }
-  function branchCodeOf(b) { var t = String(b || '').toUpperCase().trim(), m = t.match(/^UNIT\s*(\d+)$/); if (m) return 'U' + m[1]; if (/ADDITIVE/.test(t)) return 'AM'; return ((t.match(/[A-Z0-9]+/g) || ['BR']).map(function (w) { return /^\d+$/.test(w) ? w : w[0]; }).join('').slice(0, 6)) || 'BR'; }
+  function branchCodeOf(b) { var t = String(b || '').toUpperCase().trim(), m = t.match(/^UNIT\s*(\d+[A-Z]?)$/); if (m) return 'U' + m[1]; if (/ADDITIVE/.test(t)) return 'AM'; return ((t.match(/[A-Z0-9]+/g) || ['BR']).map(function (w) { return /^\d+$/.test(w) ? w : w[0]; }).join('').slice(0, 6)) || 'BR'; }
   /* numbers the document in its branch series and keeps it (server: file in DATA_DIR/bom-documents/<branch>/<FY>/) */
   async function issueBomDoc(blob, name, qd, meta) {
     var branch = String(qd.branch || '').trim().toUpperCase();
@@ -1324,7 +1324,7 @@
     if (window.RFQ_BOMFMT) setTimeout(function () { try { RFQ_BOMFMT.render(); } catch (e) { if (window.console) console.error(e); } }, 0);
     var tile = function (k, v, main) { return '<div class="tile' + (main ? ' main' : '') + '"><div class="k">' + k + '</div><div class="v">' + v + '</div></div>'; };
     $('#rfqSummary').innerHTML = tile('Weight / set (kg)', fmt(t.wt)) + tile('Raw material / set (net of scrap)', fmt(t.rm, 0)) + tile('Bought-out / set', fmt(t.bop, 0)) + (t.other ? tile('Sub-assy priced / set', fmt(t.other, 0)) : '') + tile('Conversion / set', fmt(t.conv, 0)) + tile('Default process costs / set', fmt(t.process, 0)) + tile('Mark-ups (' + fmt(t.markupPct * 100, 1) + '%)', fmt(t.markup, 0)) + tile('Price / set (Rs)', fmt(t.price, 0), true) + tile('Lot of ' + t.lot + ' (Rs)', fmt(t.lotTotal, 0)) + (t.usd ? tile('Price / set (USD)', fmt(t.usd, 0)) : '');
-    var priceReady = BASE_PRICE.rows.length === 38;
+    var priceReady = BASE_PRICE.rows.length >= BASE_PRICE.minCount;
     $('#rfqStatus').textContent = !priceReady ? 'Base Price Master is unavailable or incomplete. Quotation export is disabled until the pricing data is restored.' : S.lines.length ? (t.missing ? t.missing + ' line(s) still need a weight or rate; they are left out of the price until filled.' : 'All lines priced.') + ' Cutting and welding costs require drawing-derived lengths. Bending and machining values are included only when the drawing provides usable operation data and an approved pricing rule exists. Inspection uses the Base Price Master rate per set.' : '';
     $('#rfqExport').disabled = !S.lines.length || !priceReady;
     bindTable();
@@ -1571,7 +1571,7 @@
     var box = $('#basePriceHistory'); if (!box) return;
     bpHistoryKey = key;
     var row = (window.BASE_PRICE && BASE_PRICE.rows || []).find(function (r) { return r.parameterName === key; }) || {};
-    var fmtVal = function (v) { var n = Number(v); if (!Number.isFinite(n)) return esc(v == null ? '' : v); return esc(row.unit === '%' ? (n * 100).toLocaleString('en-IN', { maximumFractionDigits: 6 }) + '%' : n.toLocaleString('en-IN', { maximumFractionDigits: 8 })); };
+    var fmtVal = function (v, none) { if (v == null || v === '') return '<span class="note">— ' + (none || '') + '</span>'; var n = Number(v); if (!Number.isFinite(n)) return esc(v == null ? '' : v); return esc(row.unit === '%' ? (n * 100).toLocaleString('en-IN', { maximumFractionDigits: 6 }) + '%' : n.toLocaleString('en-IN', { maximumFractionDigits: 8 })); };
     var head = '<div class="hd" style="padding:0"><h3>Change history \u00b7 ' + esc(key) + (row.itemDescription ? ' <span class="note">' + esc(row.itemDescription) + '</span>' : '') + '</h3><button class="btn ghost sm" id="basePriceHistoryClose" type="button">Close</button></div>';
     var wire = function () { var c = $('#basePriceHistoryClose'); if (c) c.onclick = function () { bpHistoryKey = ''; box.innerHTML = ''; }; };
     box.innerHTML = head + '<p class="note">Loading history\u2026</p>'; wire();
@@ -1581,7 +1581,7 @@
       if (bpHistoryKey !== key) return;   // another parameter was opened meanwhile
       box.innerHTML = head + '<p class="note">Current value: <b>' + fmtVal(row.rate) + '</b> ' + esc(row.unit || '') + ' \u00b7 last updated by ' + esc(row.updatedBy || 'System defaults') + (row.updatedAt ? ' on ' + esc(new Date(row.updatedAt).toLocaleString()) : '') + '</p>' +
         (list.length ? '<div class="scroll"><table><thead><tr><th>Changed</th><th>By</th><th class="n">Previous</th><th class="n">New</th><th>Reason</th><th>Version</th></tr></thead><tbody>' + list.map(function (x) {
-          return '<tr><td>' + esc(x.modifiedAt ? new Date(x.modifiedAt).toLocaleString() : '') + '</td><td>' + esc(x.modifiedBy) + '</td><td class="n">' + fmtVal(x.previousValue) + '</td><td class="n">' + fmtVal(x.newValue) + '</td><td>' + esc(x.reason) + '</td><td>' + esc(x.version) + '</td></tr>'; }).join('') + '</tbody></table></div>'
+          return '<tr><td>' + esc(x.modifiedAt ? new Date(x.modifiedAt).toLocaleString() : '') + '</td><td>' + esc(x.modifiedBy) + '</td><td class="n">' + fmtVal(x.previousValue, '(added)') + '</td><td class="n">' + fmtVal(x.newValue, '(removed)') + '</td><td>' + esc(x.reason) + '</td><td>' + esc(x.version) + '</td></tr>'; }).join('') + '</tbody></table></div>'
           : '<p class="note">No changes recorded since the default value was loaded.</p>');
       wire();
     } catch (e) {
@@ -1602,6 +1602,8 @@
     var filtered = rows.filter(function (r) { return (!category || r.category === category) && (!q || (r.parameterName + ' ' + r.itemDescription + ' ' + r.remarks).toLowerCase().indexOf(q) >= 0); });
     var canEdit = basePriceCanEdit();
     $('#basePriceActions').hidden = !canEdit;
+    $('#basePriceAdd').hidden = !canEdit;
+    $('#bpAddCategories').innerHTML = categories.map(function (c) { return '<option value="' + esc(c) + '">'; }).join('');
     var groups = categories.filter(function (c) { return !category || c === category; });
     $('#basePriceEditor').innerHTML = filtered.length ? groups.map(function (c) {
       var part = filtered.filter(function (r) { return r.category === c; }); if (!part.length) return '';
@@ -1610,7 +1612,8 @@
           return '<tr><td class="n">' + esc(r.serialNumber) + '</td><td>' + esc(r.itemDescription) + '</td><td><code>' + esc(r.parameterName) + '</code></td><td class="n">' +
             (canEdit ? '<input class="in num bp-rate" data-bp-key="' + esc(r.parameterName) + '" type="number" min="0" step="any" value="' + esc(value) + '"' + (bpSaving ? ' disabled' : '') + '>' : esc(bpDisplay(r))) +
             '</td><td>' + esc(r.unit) + '</td><td>' + esc(r.remarks) + '</td><td>' + esc(r.updatedBy || 'System defaults') + '</td><td>' + esc(r.updatedAt ? new Date(r.updatedAt).toLocaleString() : '') + '</td><td>' +
-            (canEdit ? '<button class="btn ghost sm" data-bp-history="' + esc(r.parameterName) + '" type="button">History</button>' : 'Read only') + '</td></tr>';
+            (canEdit ? '<button class="btn ghost sm" data-bp-history="' + esc(r.parameterName) + '" type="button">History</button>' +
+              (r.userAdded ? ' <button class="btn ghost sm" data-bp-remove="' + esc(r.parameterName) + '" type="button">Remove</button>' : '') : 'Read only') + '</td></tr>';
         }).join('') + '</tbody></table>';
     }).join('') : '<div class="empty">No Base Price parameters match this search.</div>';
     $$('#basePriceEditor .bp-rate').forEach(function (el) {
@@ -1622,10 +1625,72 @@
       };
     });
     $$('#basePriceEditor [data-bp-history]').forEach(function (b) { b.onclick = function () { showBasePriceHistory(b.dataset.bpHistory, true); }; });
+    $$('#basePriceEditor [data-bp-remove]').forEach(function (b) {
+      b.onclick = async function () {
+        var key = b.dataset.bpRemove, reason = $('#basePriceReason').value.trim();
+        if (reason.length < 3) { toast('Enter a reason for the pricing change (at least 3 characters) before removing ' + key + '.'); $('#basePriceReason').focus(); return; }
+        if (!confirm('Remove ' + key + ' from the Base Price Master? Workbooks generated after this will no longer list it on RATES.')) return;
+        try { await BASE_PRICE.remove(key, reason); delete bpDraft[key]; rememberBasePriceDraft(); toast(key + ' removed from the Base Price Master.'); }
+        catch (e) { toast(e.message); }
+        renderBasePrice();
+      };
+    });
     // keep an already-open history panel in step with the table (it lives outside the re-rendered editor)
     if (bpHistoryKey && !$('#basePriceHistory').innerHTML) showBasePriceHistory(bpHistoryKey, false);
   }
   $('#basePriceSearch').oninput = renderBasePrice; $('#basePriceCategory').onchange = renderBasePrice;
+  // "Add price / cost parameter" panel: live preview, field-level validation (shown after the first attempt), and the
+  // new row highlighted in the table once saved.
+  var bpAddFields = ['bpAddKey', 'bpAddDesc', 'bpAddRate', 'bpAddUnit', 'bpAddCategory', 'bpAddRemarks', 'bpAddReason'], bpAddTried = false;
+  function bpAddRead() {
+    var val = function (id) { return $('#' + id).value.trim(); };
+    var v = { key: val('bpAddKey').toUpperCase(), desc: val('bpAddDesc'), rateText: val('bpAddRate'), unit: val('bpAddUnit'), category: val('bpAddCategory'), remarks: val('bpAddRemarks'), reason: val('bpAddReason') }, errors = {};
+    if (!v.key) errors.bpAddKey = 'Enter a parameter code.';
+    else if (!/^[A-Z][A-Z0-9_]{0,31}$/.test(v.key)) errors.bpAddKey = 'The code must start with a letter and use only A-Z, 0-9 and _.';
+    else if (BASE_PRICE.rows.some(function (r) { return r.parameterName === v.key; })) errors.bpAddKey = v.key + ' already exists. Change its value in the table above instead.';
+    if (!v.desc) errors.bpAddDesc = 'Enter an item description.';
+    v.rate = Number(v.rateText);
+    if (v.rateText === '' || !Number.isFinite(v.rate) || v.rate < 0) errors.bpAddRate = 'Enter a rate / value of 0 or more.';
+    else if (v.unit === '%' && v.rate > 100) errors.bpAddRate = 'A percentage cannot be more than 100.';
+    if (v.reason.length < 3) errors.bpAddReason = 'Enter a reason of at least 3 characters.';
+    return { v: v, errors: errors };
+  }
+  function bpAddPaint() {
+    var r = bpAddRead(), v = r.v, show = bpAddTried;
+    bpAddFields.forEach(function (id) { var el = $('#' + id); if (show && r.errors[id]) el.setAttribute('aria-invalid', 'true'); else el.removeAttribute('aria-invalid'); });
+    var msgs = Object.keys(r.errors).map(function (k) { return r.errors[k]; });
+    $('#bpAddErr').hidden = !(show && msgs.length); $('#bpAddErr').textContent = show && msgs.length ? msgs.join(' ') : '';
+    $('#bpAddKeyHint').textContent = v.key && r.errors.bpAddKey && /exists/.test(r.errors.bpAddKey) ? r.errors.bpAddKey : 'Letters, digits and _ · starts with a letter';
+    $('#bpAddUnitHint').textContent = v.unit === '%' ? 'Saved as ' + (Number.isFinite(v.rate) ? (v.rate / 100).toLocaleString('en-IN', { maximumFractionDigits: 8 }) : '…') + ' (fraction)' : 'For %, enter 2 for 2%';
+    var any = v.key || v.desc || v.rateText;
+    $('#bpAddPreview').innerHTML = any ? '<span class="k">Preview</span><code>' + esc(v.key || 'CODE') + '</code><span>' + esc(v.desc || 'Item description') + '</span><span class="v">' + esc(v.rateText === '' ? '—' : Number(v.rateText).toLocaleString('en-IN', { maximumFractionDigits: 8 })) + ' ' + esc(v.unit) + '</span><span class="note">' + esc(v.category || 'E. ADDED PARAMETERS') + ' · RATES sheet</span>' : '';
+    return r;
+  }
+  function bpAddReset() {
+    bpAddFields.forEach(function (id) { $('#' + id).value = ''; });
+    bpAddTried = false; bpAddPaint();
+  }
+  bpAddFields.forEach(function (id) { $('#' + id).addEventListener('input', bpAddPaint); });
+  $('#bpAddClear').onclick = function () { bpAddReset(); $('#bpAddKey').focus(); };
+  $('#basePriceAdd').addEventListener('toggle', function () { if (this.open) setTimeout(function () { $('#bpAddKey').focus(); }, 0); });
+  $('#bpAddForm').onsubmit = async function (ev) {
+    ev.preventDefault();
+    if (bpSaving || !basePriceCanEdit()) return;
+    bpAddTried = true;
+    var r = bpAddPaint(), first = bpAddFields.find(function (id) { return r.errors[id]; });
+    if (first) { $('#' + first).focus(); return; }
+    var v = r.v, btn = $('#bpAddSave');
+    try {
+      bpSaving = true; btn.disabled = true; btn.textContent = 'Adding…';
+      await BASE_PRICE.add({ parameterName: v.key, itemDescription: v.desc, category: v.category, rate: v.unit === '%' ? Number((v.rate / 100).toFixed(8)) : v.rate, unit: v.unit, remarks: v.remarks }, v.reason);
+      bpAddReset();
+      toast(v.key + ' added to the Base Price Master. New quotation workbooks list it on the RATES sheet.');
+      bpSaving = false; renderBasePrice();
+      var cell = $('#basePriceEditor [data-bp-key="' + v.key + '"]'), row = cell && cell.closest('tr');
+      if (row) { row.classList.add('bp-new'); row.scrollIntoView({ behavior: 'smooth', block: 'center' }); setTimeout(function () { row.classList.remove('bp-new'); }, 2600); }
+    } catch (e) { $('#bpAddErr').hidden = false; $('#bpAddErr').textContent = e.message; }
+    finally { bpSaving = false; btn.disabled = false; btn.textContent = 'Add parameter'; }
+  };
   $('#basePriceReason').oninput = rememberBasePriceDraft;
   $('#basePriceCancel').onclick = function () { bpDraft = {}; $('#basePriceReason').value = ''; rememberBasePriceDraft(); renderBasePrice(); };
   $('#basePriceSave').onclick = async function () {
@@ -1729,9 +1794,9 @@
       return x.indexOf('The selected output format expects additional pricing, rule or machine-limit keys') !== 0 && x.indexOf('The current RFQ workflow does not collect all required per-part manufacturing inputs:') !== 0;
     });
     var loaded = window.BASE_PRICE && BASE_PRICE.rows ? BASE_PRICE.rows.length : 0;
-    var html = '<div class="quote-blocker"><b>Quotation cannot be generated yet</b><p><b>Base Price Master: ' + loaded + ' of 38 values loaded.</b> Matching values are used exactly as saved. You do not need to re-enter or change them. The block is for extra values/rules required by the selected output format that are not in that master.</p><p>No rates were copied from the reference workbook or guessed.</p>';
+    var html = '<div class="quote-blocker"><b>Quotation cannot be generated yet</b><p><b>Base Price Master: ' + loaded + ' of ' + BASE_PRICE.expectedCount + ' values loaded.</b> Matching values are used exactly as saved. You do not need to re-enter or change them. The block is for extra values/rules required by the selected output format that are not in that master.</p><p>No rates were copied from the reference workbook or guessed.</p>';
     if (other.length) html += '<ul>' + other.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>';
-    if (report.missingParameters.length) html += '<details><summary>' + report.missingParameters.length + ' extra output keys are not defined in the Base Price Master</summary><p>These are not missing entries among the 38 source values. They are additional keys expected by the selected output format:</p><p class="mono">' + report.missingParameters.map(esc).join(', ') + '</p></details>';
+    if (report.missingParameters.length) html += '<details><summary>' + report.missingParameters.length + ' extra output keys are not defined in the Base Price Master</summary><p>These are not missing entries among the ' + BASE_PRICE.expectedCount + ' source values. They are additional keys expected by the selected output format:</p><p class="mono">' + report.missingParameters.map(esc).join(', ') + '</p></details>';
     if (report.unresolvedDrivers.length) html += '<details><summary>' + report.unresolvedDrivers.length + ' manufacturing input groups are not collected by this workflow</summary><ul>' + report.unresolvedDrivers.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></details>';
     if (report.conflicts.length) html += '<details><summary>Reference workbook comparisons (not used for pricing)</summary><ul>' + report.conflicts.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></details>';
     return html + '</div>';
@@ -1851,7 +1916,7 @@
     if (st && st.shared && !$('#rfqOwner').value) $('#rfqOwner').value = st.user;
     customerHint();
     return BASE_PRICE.ready.then(function () { if (!S.basePriceSnapshot) captureBasePrice(); if (M.seedFromTemplate(BASE_PRICE)) fillCustomerList(); render(); });
-  }).catch(function (err) { render(); if (BASE_PRICE.rows.length !== 38) { $('#rfqStatus').textContent = 'Base Price Master could not be loaded: ' + err.message; $('#rfqExport').disabled = true; } });
+  }).catch(function (err) { render(); if (BASE_PRICE.rows.length < BASE_PRICE.minCount) { $('#rfqStatus').textContent = 'Base Price Master could not be loaded: ' + err.message; $('#rfqExport').disabled = true; } });
   var start = (location.hash || '').slice(1);
   function reset() {
     if (S.lines.length && !confirm('Start a new RFQ? Unsaved lines on the RFQ screen will be cleared.')) return;
