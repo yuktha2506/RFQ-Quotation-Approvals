@@ -1,0 +1,75 @@
+/* Machining parts tab (separate file; the existing styles are unchanged) */
+#machiningPanel .bd { padding-top: 10px; }
+.mc-layout { display: grid; grid-template-columns: minmax(230px, 290px) 1fr; gap: 16px; align-items: start; }
+@media (max-width: 980px) { .mc-layout { grid-template-columns: 1fr; } }
+.mc-side { display: grid; gap: 10px; }
+.mc-new { border: 1px solid var(--line); border-radius: 6px; padding: 10px; display: grid; gap: 7px; background: var(--surface); }
+.mc-new label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+.mc-new input[type=text], .mc-new input:not([type]) { width: 100%; }
+.mc-drop { display: grid; gap: 4px; justify-items: start; padding: 10px; border: 1px dashed var(--line-strong); border-radius: 6px; cursor: pointer; }
+.mc-drop.over { border-color: var(--accent); background: var(--accent-soft); }
+.mc-drop small, .mc-picked { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.mc-sets { display: grid; gap: 6px; max-height: 70vh; overflow: auto; }
+.mc-set { text-align: left; display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); cursor: pointer; font: inherit; }
+.mc-set:hover { border-color: var(--line-strong); }
+.mc-set.on { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.mc-set b { overflow-wrap: anywhere; }
+.mc-set small { color: var(--muted); font-size: 12px; }
+.mc-head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; flex-wrap: wrap; }
+.mc-head h2 { margin: 0 0 2px; }
+.mc-settings { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin: 10px 0; }
+.mc-settings label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+.mc-settings input, .mc-settings select { width: 130px; }
+#mcDetail h3 { margin: 16px 0 6px; font-size: 15px; }
+#mcDetail h3 small { font-weight: 400; margin-left: 6px; }
+.mc-checks { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
+.mc-checks li { display: grid; grid-template-columns: 54px 1fr; gap: 8px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 5px; font-size: 13px; }
+.mc-checks li .tag { font-size: 11px; font-weight: 700; text-transform: uppercase; }
+.mc-checks li.error { border-left: 4px solid var(--err); } .mc-checks li.error .tag { color: var(--err); }
+.mc-checks li.warn { border-left: 4px solid var(--warn); } .mc-checks li.warn .tag { color: var(--warn); }
+.mc-checks li.info { border-left: 4px solid var(--line-strong); } .mc-checks li.info .tag { color: var(--muted); }
+.mc-parts td small, #mcDetail td small { display: block; color: var(--muted); font-size: 11px; }
+.mc-parts td .mc-note, #mcDetail .mc-note { color: var(--err); }
+.mc-parts tr.mc-flag td { background: var(--err-soft); }
+.mc-parts td.num, .mc-parts th.num { text-align: right; white-space: nowrap; }
+.mc-qty { width: 62px; text-align: right; }
+.mc-acts { white-space: nowrap; }
+.mc-acts .btn { margin-left: 3px; }
+.mc-viewer { margin: 12px 0; border: 1px solid var(--line); border-radius: 6px; padding: 8px; background: var(--surface); }
+.mc-vbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+.mc-canvas { height: 460px; border-radius: 4px; overflow: hidden; }
+.mc-canvas canvas { display: block; width: 100% !important; height: 100% !important; touch-action: none; }
+/* keep the wide parts table inside its column (no sideways page scroll) and the upload boxes compact */
+.mc-layout > * { min-width: 0; }
+#machiningPanel .drop.mc-drop { min-height: 0; height: auto; padding: 10px 12px; margin: 6px 0; text-align: left; }
+#machiningPanel .drop.mc-drop .big, #machiningPanel .drop.mc-drop .sub { display: none; }
+#mcDetail .scroll { overflow-x: auto; max-width: 100%; }
+#machiningPanel .drop.mc-drop { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px; border-width: 1px; }
+/* 2026-12-16d: sets of the same RFQ, PDF / STEP cross-check */
+#machiningPanel .mc-linked { display: block; margin-top: 4px; }
+#machiningPanel .linkish { background: none; border: 0; padding: 0; color: var(--accent, #6aa7ff); text-decoration: underline; cursor: pointer; font: inherit; }
+#machiningPanel .mc-legend { margin: -4px 0 8px; font-size: 12px; }
+#machiningPanel .mc-parts td i { color: var(--warn, #d89b2b); font-style: italic; }
+#machiningPanel .mc-parts td .chip { white-space: nowrap; }
+/* 2026-12-17: Unit 1 quotation */
+#machiningPanel .mq { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; background: var(--surface-2); }
+#machiningPanel .mq-group { margin-bottom: 8px; }
+#machiningPanel .mq-group summary { cursor: pointer; font-weight: 600; font-size: 13px; padding: 4px 0; }
+#machiningPanel .mq-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px 12px; padding: 6px 0 4px; }
+#machiningPanel .mq-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+#machiningPanel .mq-grid input, #machiningPanel .mq-grid textarea { font: inherit; font-size: 13px; color: var(--ink); }
+#machiningPanel .mq-grid .mq-wide { grid-column: 1 / -1; }
+#machiningPanel .mq-parts input { width: 74px; text-align: right; }
+#machiningPanel .mq-parts input.mq-t { width: 54px; }
+#machiningPanel .mq-parts input.mq-need { border-color: var(--warn, #d89b2b); box-shadow: 0 0 0 1px var(--warn, #d89b2b) inset; }
+#machiningPanel .mq-parts tfoot td { font-weight: 600; border-top: 2px solid var(--line-strong); }
+#machiningPanel .mq-warn { color: var(--warn, #b7791f); }
+#machiningPanel .mq .export { margin-top: 8px; display: flex; gap: 8px; align-items: center; }
+#machiningPanel .mq-parts th { white-space: normal; padding: 6px 5px; line-height: 1.25; }
+#machiningPanel .mq-parts td { padding: 5px; }
+#machiningPanel .mq-parts td small { display: block; color: var(--muted); font-size: 11px; white-space: nowrap; }
+#machiningPanel .mq-parts select { max-width: 150px; font-size: 12.5px; }
+#machiningPanel .mq-parts input { width: 62px; }
+#machiningPanel .mq-parts input.mq-t { width: 48px; }
+#machiningPanel table.mq-parts { min-width: 0; }
+#machiningPanel .mq-parts td:nth-child(4) { white-space: nowrap; }
