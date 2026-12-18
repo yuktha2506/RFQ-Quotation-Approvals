@@ -347,6 +347,31 @@
     out.views = [{ x: 0, y: 0, width: 23256, height: 12456, firstSheet: 0, activeTab: 0, visibility: 'visible' }];
     return out;
   }
+  // Widens a column whose numbers do not fit, so Excel shows the value and not "#####" (2 MAIN's cost columns were left at
+  // the default width of 8.43, which holds about 8 characters: "1,14,483.09" did not fit). Columns are never narrowed.
+  // Merged cells are skipped, as their text spans several columns.
+  function fitNumberColumns(ws) {
+    var need = {};
+    ws.eachRow(function (row) {
+      row.eachCell(function (cell, col) {
+        if (cell.isMerged) return;
+        var v = cell.value, n = typeof v === 'number' ? v : v && typeof v === 'object' && typeof v.result === 'number' ? v.result : null;
+        if (n == null || !isFinite(n)) return;
+        var fmt = String(cell.numFmt || ''), dec = /0\.(0+)/.exec(fmt), digits = dec ? dec[1].length : (fmt ? 0 : 2);
+        var text = n.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: !fmt || fmt.indexOf(',') >= 0 });
+        if (/%/.test(fmt)) text += '%';
+        var bold = cell.font && cell.font.bold, size = cell.font && cell.font.size || 11;
+        var width = Math.ceil(text.length * (bold ? 1.15 : 1.05) * size / 11) + 2;
+        need[col] = Math.max(need[col] || 0, width);
+      });
+    });
+    Object.keys(need).forEach(function (col) {
+      var column = ws.getColumn(Number(col));
+      if (column.hidden) return;
+      var width = Math.min(need[col], 30);
+      if ((column.width || 8.43) < width) column.width = width;
+    });
+  }
   function buildSegregation(wb, input) {
     var details = input.details || {};
     if (!String(details.customerName || '').trim() || !String(details.address || '').trim() || !String(details.number || '').trim() || !String(details.date || '').trim())
@@ -381,6 +406,7 @@
     }
     linkSummaryToSheets(mainWs, quoteItems(groups, data), sheetRefs);
     wb.removeWorksheet(oldBom.id);
+    wb.worksheets.forEach(fitNumberColumns);
     wb.getWorksheet('RATES').orderNo = 1e6; // RATES goes last, after every assembly sheet
     wb.creator = 'Quotation Generation Website'; wb.lastModifiedBy = input.details && input.details.generatedBy || 'Quotation team'; wb.title = 'BOM and bought-out parts'; wb.subject = 'Separated BOM and bought-out parts with quantities';
     wb.views = [{ x:0, y:0, width:23256, height:12456, firstSheet:0, activeTab:0, visibility:'visible' }];
