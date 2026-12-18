@@ -5,7 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RFQ &amp; Quotation Approvals · Micro Tech CNC Group</title>
 <link rel="icon" href="css/logo.png">
-<link rel="stylesheet" href="css/app.css?v=2026.12.09-2">
+<link rel="stylesheet" href="css/app.css?v=2026.12.17-bp-add">
+<link rel="stylesheet" href="css/nesting.css?v=2026.12.16-1">
+<link rel="stylesheet" href="css/machining.css?v=2026.12.17-3">
+<link rel="stylesheet" href="css/sidebar.css?v=2026.12.16-9">
 <script src="js/theme.js?v=2026.12.04-2"></script>
 </head>
 <body>
@@ -38,6 +41,8 @@
     <button type="button" role="tab" class="tab" data-tab="rfqWorkflow" aria-selected="false">RFQ · Main &amp; sub drawings</button>
     <button type="button" role="tab" class="tab" data-tab="iisPanel" aria-selected="false">Incoming inspection (IIS)</button>
     <button type="button" role="tab" class="tab" data-tab="mastersPanel" aria-selected="false">Masters &amp; price list</button>
+    <button type="button" role="tab" class="tab" data-tab="nestingPanel" aria-selected="false">Nesting</button>
+    <button type="button" role="tab" class="tab" data-tab="machiningPanel" aria-selected="false">Machining parts</button>
     <button type="button" role="tab" class="tab" data-tab="usersPanel" aria-selected="false" hidden id="usersTab">Users</button>
   </nav>
 
@@ -173,10 +178,29 @@
       <div class="export"><input id="basePriceSearch" placeholder="Search description or parameter"><select id="basePriceCategory"><option value="">All categories</option></select><span class="note" id="basePriceVersion"></span></div>
       <div class="scroll" id="basePriceEditor"></div>
       <div class="fields mt" id="basePriceActions" hidden><div class="fld"><label for="basePriceReason">Reason for pricing change</label><input id="basePriceReason" maxlength="500" placeholder="Required for authorized changes"></div><div class="fld" style="justify-content:flex-end"><button class="btn ghost" id="basePriceCancel" type="button">Cancel changes</button><button class="btn" id="basePriceSave" type="button">Save changes</button></div></div>
-      <div class="mt" id="basePriceHistory"></div>
+      <details class="bp-add mt" id="basePriceAdd" hidden>
+        <summary>
+          <span class="bp-add-icon" aria-hidden="true">+</span>
+          <span class="bp-add-title"><b>Add price / cost parameter</b><span class="note">A new rate for the Base Price Master, listed on the RATES sheet of every quotation workbook</span></span>
+          <span class="bp-add-chev" aria-hidden="true"></span>
+        </summary>
+        <form class="bp-add-body" id="bpAddForm" novalidate>
+          <div class="bp-add-grid">
+            <div class="fld"><label for="bpAddKey">Parameter code <span class="req">*</span></label><input id="bpAddKey" class="mono" maxlength="32" placeholder="R_FLAT" autocomplete="off" spellcheck="false" aria-describedby="bpAddKeyHint"><span class="hint" id="bpAddKeyHint">Letters, digits and _ · starts with a letter</span></div>
+            <div class="fld wide"><label for="bpAddDesc">Item description <span class="req">*</span></label><input id="bpAddDesc" maxlength="200" placeholder="Flat bar - basic"></div>
+            <div class="fld"><label for="bpAddRate">Rate / value <span class="req">*</span></label><div class="bp-add-value"><input id="bpAddRate" type="number" min="0" step="any" inputmode="decimal" placeholder="0.00"><input id="bpAddUnit" maxlength="30" list="bpAddUnits" placeholder="Unit" aria-label="Unit"></div><datalist id="bpAddUnits"><option value="Rs/kg"><option value="Rs/kg drg"><option value="Rs/kg RM"><option value="Rs/m"><option value="Rs/run-m"><option value="Rs/m2"><option value="Rs/pc"><option value="Rs/set"><option value="Rs/hr"><option value="Rs/lot"><option value="mm"><option value="%"></datalist><span class="hint" id="bpAddUnitHint">For %, enter 2 for 2%</span></div>
+            <div class="fld wide"><label for="bpAddCategory">Category</label><input id="bpAddCategory" maxlength="120" list="bpAddCategories" placeholder="E. ADDED PARAMETERS"><datalist id="bpAddCategories"></datalist></div>
+            <div class="fld wide"><label for="bpAddRemarks">Remarks / source</label><input id="bpAddRemarks" maxlength="300" placeholder="Supplier quote, past workbook, estimate…"></div>
+            <div class="fld full"><label for="bpAddReason">Reason for adding <span class="req">*</span></label><input id="bpAddReason" maxlength="500" placeholder="Recorded in the change history"></div>
+          </div>
+          <div class="bp-add-preview" id="bpAddPreview" aria-live="polite"></div>
+          <p class="bp-add-err" id="bpAddErr" role="alert" hidden></p>
+          <div class="bp-add-actions"><button class="btn ghost" id="bpAddClear" type="button">Clear</button><button class="btn" id="bpAddSave" type="submit">Add parameter</button></div>
+        </form>
+      </details>
       <div class="mt" id="workbookPricingEvidence">
-        <h2>Values found in the supplied quotation workbooks</h2>
-        <p class="note">Workbook-specific observations are shown separately. Conflicting or job-specific values do not replace the 38 approved Base Price Master values or flow into quotation calculations automatically.</p>
+        <div class="hd" style="padding:0"><h2>Values found in the supplied quotation workbooks</h2><div class="export"><button class="btn ghost sm" id="evidenceEdit" type="button" hidden>Edit table</button></div></div>
+        <p class="note">Observed values from past quotation workbooks. The <b>Rate used in calculations</b> column is the Base Price Master value each row sets: editing it changes that master rate for every new quotation. R_RM sets both plate basic rates (R_PL_T and R_PL_K) and R_TUBE sets R_SHS; R_VEH is still added to raw material rates.</p>
         <div id="workbookPricingEvidenceBody" class="scroll"><p class="note">Loading workbook observations…</p></div>
       </div>
     </div>
@@ -186,6 +210,34 @@
     <div class="bd"><p class="status" id="lppMsg"></p><div class="scroll lpp-scroll" id="lppTable"></div></div>
     <div class="hd"><h2>Bought-out parts (BOP) master</h2><button class="btn ghost sm" data-madd="bop" type="button">Add BOP item</button></div><div class="bd scroll" id="mBop"></div>
     <div class="hd"><h2>Material usage by customer</h2><button class="btn ghost sm" id="mClearHist" type="button">Clear history</button></div><div class="bd scroll" id="mUsage"></div>
+  </section>
+
+  <section class="card" id="nestingPanel" hidden>
+    <div class="hd"><div><h1>Nesting</h1><span class="note">CAD Nesting Studio: upload a ZIP of PDF / DXF drawings, review each drawing, generate production sheets and download the Excel and PDF reports.</span></div>
+      <div class="export"><span id="nestState" class="nest-state"></span><button class="btn ghost sm" id="nestReload" type="button">Reload</button><a class="btn ghost sm" href="cad/" target="_blank" rel="noopener">Open in new tab</a></div></div>
+    <div class="bd"><iframe id="nestFrame" class="nest-frame" title="CAD Nesting Studio"></iframe></div>
+  </section>
+
+  <section class="card" id="machiningPanel" hidden>
+    <div class="hd"><div><h1>Machining parts</h1><span class="note">PDF drawings, STEP / IGES 3D models and DWG / DXF files of machined parts: sizes from the drawing table and the 3D model, raw block with allowance, block and part weight, material removed, checks and a 3D view.</span></div>
+      <div class="export"><input id="mcSearch" placeholder="Search sets, files, part numbers"><button class="btn ghost sm" id="mcRefresh" type="button">Refresh</button><button class="btn ghost sm" id="mcExportAll" type="button">Export register (Excel)</button></div></div>
+    <div class="bd"><p class="status" id="mcMsg"></p>
+      <div class="mc-layout">
+        <div class="mc-side">
+          <div class="mc-new" id="mcNew"><b>New upload</b>
+            <label>Name (optional)<input id="mcName" placeholder="e.g. SC Mold plates"></label>
+            <label>Customer<input id="mcNewCust"></label>
+            <label>RFQ no<input id="mcNewRfq"></label>
+            <label>Unit<select id="mcNewUnit"></select></label>
+            <label class="drop mc-drop" id="mcDrop" for="mcFiles"><span class="btn ghost sm">Choose files</span><small>PDF drawings · STEP / IGES models · DWG / DXF · or a ZIP — several at once</small>
+              <input type="file" id="mcFiles" multiple accept=".pdf,.stp,.step,.igs,.iges,.dwg,.dxf,.zip"></label>
+            <span class="mc-picked" id="mcPicked"></span>
+            <button class="btn" id="mcUpload" type="button">Upload</button></div>
+          <b>Upload sets</b><div class="mc-sets" id="mcSets"></div>
+        </div>
+        <div id="mcDetail"></div>
+      </div>
+    </div>
   </section>
 
   <section class="card" id="usersPanel" hidden>
@@ -317,21 +369,28 @@
 
 <script src="vendor/pdf.min.js?v=2026.12.04-12"></script>
 <script src="vendor/exceljs.min.js?v=2026.12.04-12"></script>
-<script src="js/core.js?v=2026.12.10-plasma-contours"></script>
-<script src="js/pricing.js?v=2026.12.08-8"></script>
-<script src="js/pricing-evidence.js?v=2026.12.04-13"></script>
-<script src="js/rfq-parse.js?v=2026.12.10-flat-profile"></script>
-<script src="js/drawing-extract.js?v=2026.12.10-flat-profile"></script>
-<script src="js/rfq-masters.js?v=2026.12.08-8"></script>
+<script src="js/core.js?v=2026.12.17-rhs-size"></script>
+<script src="js/pricing.js?v=2026.12.17-min-rows"></script>
+<script src="js/pricing-evidence.js?v=2026.12.17-edit"></script>
+<script src="js/rfq-parse.js?v=2026.12.17-no-skeleton"></script>
+<script src="js/drawing-extract.js?v=2026.12.10-developed-contour"></script>
+<script src="js/rfq-masters.js?v=2026.12.10-master-persistence"></script>
 <script src="js/rfq-files.js?v=2026.12.09-1"></script>
 <script src="js/lpp.js?v=2026.12.05-2"></script>
 <script src="js/bom-format.js?v=2026.12.09-main-rows"></script>
-<script src="js/drawset-layout.js?v=2026.12.10-dxf-holes"></script>
+<script src="js/drawset-layout.js?v=2026.12.17-no-skeleton"></script>
 <script src="js/bom-import.js?v=2026.12.10-bom-preview"></script>
-<script src="js/rfq.js?v=2026.12.10-flat-profile"></script>
+<script src="js/nesting.js?v=2026.12.16-1"></script>
+<script src="js/machining-quote.js?v=2026.12.17-1"></script>
+<script src="js/machining.js?v=2026.12.17-2"></script>
+<script src="js/sidebar.js?v=2026.12.16-5"></script>
+<script src="js/units.js?v=2026.12.16-1"></script>
+<script src="js/units-ui.js?v=2026.12.16-2"></script>
+<script src="js/header-tools.js?v=2026.12.16-2"></script>
+<script src="js/rfq.js?v=2026.12.17-history"></script>
 <script src="js/rfq-dashboard.js?v=2026.12.05-9"></script>
 <script src="js/company-config.js?v=2026.12.04-12"></script>
-<script src="js/quotation-output.js?v=2026.12.10-flat-profile"></script>
+<script src="js/quotation-output.js?v=2026.12.17-add-param"></script>
 <script src="js/iis.js?v=2026.12.05-1"></script>
 <script src="js/tracker.js?v=2026.12.05-8"></script>
 <script src="js/auth.js?v=2026.12.04-12"></script>
