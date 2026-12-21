@@ -1,6 +1,3 @@
-/* RFQ dashboard: KPIs, charts and the RFQ register built from RFQs saved on the RFQ screen.
-   Charts are plain SVG (no chart library, works offline on IIS). Colours come from the
-   --series-1..4 CSS variables (validated categorical palette, light + dark steps). */
 (function () {
   'use strict';
   var M = RFQ_MASTERS;
