@@ -17,12 +17,33 @@ const CORE = (() => {
         (!FABRICATED_FEATURE.test(text) && (PURCHASED_HOSE.test(text) || STANDARD_FASTENER.test(text)));
     });
   }
-  const RECTANGULAR_TUBE = /\b(?:SHS|RHS|S(?:Q\.?|QR|QUARE)\s*(?:TUBE|PIPE|HOLLOW(?:\s+SECTION)?)|RECT(?:ANGULAR)?\s*(?:TUBE|PIPE|HOLLOW(?:\s+SECTION)?))\b/;
+  // Square / rectangular hollow section. Words such as SQUARE TUBE or RECT PIPE always mean one. A bare SHS / RHS does
+  // too, except where it marks a side: "TAIL SECTION REAR RHS PLT" is a right-hand-side plate. So a bare SHS / RHS counts
+  // only on a line that is not marked PLATE and has no plate word (PLT, PLATE, SHEET, SKIN), or, on a plate line, when the
+  // marker leads a section size ("RHS 100X50X5"). On a plate line a size before the marker ("SIDE PLATE 6 THK X 300 X 400
+  // RHS", "300X400X6 RHS PLT") is the plate's own size with a side marker after it, so it does not make the line a tube.
+  const HOLLOW_WORDS = /\b(?:S(?:Q\.?|QR|QUARE)\s*(?:TUBE|PIPE|HOLLOW(?:\s+SECTION)?)|RECT(?:ANGULAR)?\s*(?:TUBE|PIPE|HOLLOW(?:\s+SECTION)?))\b/;
+  const HOLLOW_TOKEN = /(?:^|[^A-Z])(?:SHS|RHS)(?![A-Z])/;
+  const HOLLOW_SIZE_FIRST = /(?:^|[^A-Z])(?:SHS|RHS)\s*[-:_]?\s*\d+(?:\.\d+)?\s*X\s*\d/;
+  const PLATE_WORD = /\b(?:PLT|PLATES?|SHEET|SKIN)\b/;
+  function hollowSectionText(text, isPlateLine) {
+    const t = dimensionText(text);
+    if (HOLLOW_WORDS.test(t)) return true;
+    if (!HOLLOW_TOKEN.test(t)) return false;
+    if (!isPlateLine && !PLATE_WORD.test(t)) return true;
+    return HOLLOW_SIZE_FIRST.test(t);
+  }
+  const plateLine = (line) => !!line && [line.kind, line.type].some((k) => String(k || '').toUpperCase() === 'PLATE');
+  function isHollowSection(line) {
+    if (!line) return false;
+    return hollowSectionText(String(line.desc || '') + ' ' + String(line.size || line.stock || ''), plateLine(line));
+  }
+  const RECTANGULAR_TUBE = { test: (text) => hollowSectionText(text, false) };
 
   function rectangularTube(line) {
     const desc = dimensionText(line.desc);
     const size = dimensionText(line.size || line.stock);
-    const isRectangular = RECTANGULAR_TUBE.test(desc) || RECTANGULAR_TUBE.test(size);
+    const isRectangular = hollowSectionText(desc, plateLine(line)) || hollowSectionText(size, plateLine(line));
     if (!isRectangular && line.kind !== 'TUBE' && line.type !== 'TUBE') return null;
     const text = desc + ' ' + size;
     const spec = text.match(/(?:^|[^A-Z0-9.])(\d+(?:\.\d+)?)\s*X\s*(\d+(?:\.\d+)?)\s*X\s*(\d+(?:\.\d+)?)(?![\d.])/);
@@ -412,6 +433,6 @@ const CORE = (() => {
     }
     return { cutMm: recorded, profile: null };
   }
-  return { DENS, calc, parseDrawing, buildRow, buildWorkbook, linesFromItems, rowWt, HEAD, dimensionText, rectangularTube, rectangularTubeWeight, isBoughtOutDrawingPart, plasmaCut };
+  return { DENS, calc, parseDrawing, buildRow, buildWorkbook, linesFromItems, rowWt, HEAD, dimensionText, rectangularTube, rectangularTubeWeight, isHollowSection, hollowSectionText, isBoughtOutDrawingPart, plasmaCut };
 })();
 if (typeof module !== 'undefined') module.exports = CORE;
