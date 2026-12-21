@@ -1,6 +1,3 @@
-/* Signed-in user: header menu, password change, Users & roles screen, and the online-approval panel on
-   the RFQ screen. All permission checks are repeated on the server; the browser only hides what a role
-   cannot use. */
 (function () {
   'use strict';
   var M = RFQ_MASTERS;
