@@ -121,8 +121,8 @@ Other contours are flagged for review. An entered or previously extracted total 
 be used when the breakdown is unavailable. Welding uses the approved `R_WELD` rate.
 A missing process input leaves the corresponding cost cell
 empty and is explained in the line remarks; the export does not write placeholder `N/A` text
-into numeric cells. Inspection uses the `G_INSP` per-set value as supplied by the Base Price
-Master, without an invented weight threshold. Bend and machining lengths are shown for review
+into numeric cells. Inspection uses the `G_INSP` (100 kg and above), `G_INSP_50` (50-99 kg) and `G_INSP_0` (below 50 kg) per-set values as supplied by the Base Price
+Master, chosen by the part's drawing weight in `2 MAIN`. Bend and machining lengths are shown for review
 but are not priced because the Base Price Master has no approved bending rate or machining-time rule. PDF
 scans remain unsupported by OCR and require a text PDF or manual entry. STEP geometry is not
 interpreted as a manufacturing operation; only labelled STEP measurements are auto-assigned.
@@ -614,7 +614,11 @@ REMARK.
 
 ## Base Price Master
 
-The server seeds the 38 Base Price parameters once from `templates/base-price-master-defaults.json`. Administrators, estimators, and users granted `base_price_master_edit` can edit the shared values from **Masters & price list**. Enter a reason and select **Save changes**. The server records each change with the user, timestamp, reason and version.
+The server seeds the 47 Base Price parameters once from `templates/base-price-master-defaults.json`. Parameters added to that file later (G_BEND, G_ROLL, G_INSP_50, G_INSP_0, R_ROD, R_CA6, R_CA25, R_CA26, R_PRIMER) are inserted once into an existing database, without changing saved rates. This also happens on the next Base Price read, so a service that was not restarted still serves them. Administrators, estimators, and users granted `base_price_master_edit` can edit the shared values from **Masters & price list**. Enter a reason and select **Save changes**. The server records each change with the user, timestamp, reason and version.
+
+**Add price / cost parameter** (below the table) adds a new parameter: code (A-Z, 0-9, _), description, category, value, unit and remarks, using the same reason field. Added parameters are listed on the RATES sheet of every new quotation workbook, under the fixed rates, so a formula can refer to them. Only parameters added this way can be removed; the defaults cannot.
+
+**Values found in the supplied quotation workbooks** is stored on the server (`rateEvidence` in `rfq-data.json`, seeded from `templates/workbook-rate-evidence.json`). **Edit table** lets a pricing editor change each row's value type, observed values, sources and finding. The **Rate used in calculations** column holds the Base Price parameters a row is linked to (the template's `links`). Saving changes those master rates in the same version: R_RM sets both R_PL_T and R_PL_K, R_TUBE sets R_SHS, and G_BEND, G_ROLL, M1_R, R_ROD, R_PRIMER, the R_CA tiers and the inspection tiers set their own parameter. R_ROD, R_PRIMER and R_CA6 / R_CA25 / R_CA26 are listed on RATES but are not yet used by any formula.
 
 RFQ snapshots record the Base Price version and values used when saving. Each quotation download retrieves the latest saved values from the server, including when the RFQ was opened before a pricing change. Material-specific master overrides and manually entered quotation line rates take precedence over the Base Price defaults. Yellow workbook inputs remain for manual entry.
 
@@ -622,7 +626,7 @@ RFQ snapshots record the Base Price version and values used when saving. Each qu
 
 The **Generate Quotation** workflow collects customer, enquiry, validity, project and commercial terms, saves them with the RFQ snapshot, and offers a review preview. The layout asset at `templates/quotation-output-reference.xlsx` supplies the formatting for `1 CUSTOMER QUOTE`, `2 MAIN`, and the assembly working sheet. Both summary sheets list each main drawing on its own row, and each drawing has a `03` working sheet. A parent working sheet identifies any separately listed sub-assembly and gives its BOM quantity. The summary counts that sub-assembly on its own row using its full quantity in the set. Company name, address, GSTIN and signatory are configured in `js/company-config.js`.
 
-Final download uses the existing RFQ costing formula and the saved values from the 38-row Base Price Master. It does not require extra names found only in the HAILSTONE reference workbook, nor import those rates. It does not add separate cutting, welding, machining, primer, bending, rolling or fixture calculations that the current RFQ workflow does not support. The quotation preview and `2 MAIN` remarks identify that scope; the existing RFQ engine continues to block lines that lack a usable rate or weight.
+Final download uses the existing RFQ costing formula and the saved values from the Base Price Master (47 default rows plus any added in the app). It does not require extra names found only in the HAILSTONE reference workbook, nor import those rates. It does not add separate cutting, welding, machining, primer, bending, rolling or fixture calculations that the current RFQ workflow does not support. The quotation preview and `2 MAIN` remarks identify that scope; the existing RFQ engine continues to block lines that lack a usable rate or weight.
 
 Values shown only in the reference workbook remain excluded from the Base Price Master and quotation calculations. Matching Base Price Master parameters are used exactly as saved.
 
