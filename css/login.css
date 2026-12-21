@@ -1,3 +1,4 @@
+/* Sign-in screen. Dark by default (portal style); light when the user picks Light mode. */
 :root {
   --bg:#0B1220; --hero-a:#0E1A33; --hero-b:#0B1220; --panel:#0F1729; --card:#111A2E; --card-line:#22304D;
   --ink:#EAF0FA; --muted:#97A5BD; --soft:#B9C6DD; --field:#0C1426; --field-line:#26355A; --focus:#7AA2FF;
