@@ -1,0 +1,4 @@
+/* Nesting tab (separate file; the existing styles are unchanged) */
+#nestingPanel .bd { padding-top:8px; }
+.nest-frame { display:block; width:100%; min-height:560px; height:760px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+.nest-state { margin-right:8px; font-size:12px; }
