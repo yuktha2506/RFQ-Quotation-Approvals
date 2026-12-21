@@ -1294,11 +1294,7 @@
     var out = await cleanCopy(wb).xlsx.writeBuffer();
     return new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   }
-  // ---- Compatibility with the current RFQ screen (js/rfq.js); calculations above are unchanged ----
-  // The RFQ screen calls diagnose()/build() with { state, details, computed, basePrice } only. Supply the two inputs
-  // this module expects from the values the screen already has: cutting allowance R_CA from the live Masters &
-  // Price List, and the customer quantity from the RFQ 'Lot quantity (sets)' (computed.totals.lot).
-  // The preview also reads three lists from the report; they are given as empty lists when absent.
+  
   function screenInput(input) {
     input = Object.assign({}, input || {});
     if ((input.ca === undefined || input.ca === null || input.ca === '') && window.BASE_PRICE && typeof window.BASE_PRICE.getValue === 'function') {
