@@ -131,7 +131,6 @@ console.log('all', n, 'checks passed');
   n += 5;
 }
 
-/* ---- bought-out parts: fastener grades are read, and never leak onto fabricated parts ---- */
 {
   const PS = require('../js/rfq-parse.js');
   assert.strictEqual(PS.findGrade('BS3692 GR10 PLAIN_NUT'), 'BS3692 GR10');
